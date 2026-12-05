@@ -71,8 +71,15 @@ public sealed class TypeUsageScanner
     /// </summary>
     private readonly Func<MethodDefinitionHandle, IEnumerable<MethodDefinitionHandle>> _bodiesShowing;
 
+    /// <summary>
+    /// Where <see cref="ReferencedMembers"/> records the rows each method it resolves was read
+    /// from. Null for a type the assembly defines, which resolves none.
+    /// </summary>
+    private readonly CallRows _calls;
+
     public TypeUsageScanner(MetadataFile file, MetadataModule module, SymbolResolver.ExternalTypeName target,
-        MetadataModule inReferences, Func<MethodDefinitionHandle, IEnumerable<MethodDefinitionHandle>> bodiesShowing)
+        MetadataModule inReferences, Func<MethodDefinitionHandle, IEnumerable<MethodDefinitionHandle>> bodiesShowing,
+        CallRows calls)
     {
         _file = file;
         _metadata = file.Metadata;
@@ -80,6 +87,7 @@ public sealed class TypeUsageScanner
         _target = target;
         _inReferences = inReferences;
         _bodiesShowing = bodiesShowing;
+        _calls = calls;
         _references = _metadata.TypeReferences
             .Where(handle => SymbolResolver.TryReadReference(_metadata, handle, out var name, out _)
                 && target.Matches(name))
@@ -136,11 +144,15 @@ public sealed class TypeUsageScanner
     /// declares is left out of both, as it says nothing about who else uses the type. So is
     /// a class the compiler generated inside the type, with everything in it: the code of the
     /// type's lambdas, iterators and async methods lies there, and reported under the member
-    /// it was written in, it would name the type's own member as a user.
+    /// it was written in, it would name the type's own member as a user. <paramref name="around"/>
+    /// gives the type around an entity on the way out: the type that declares it, and for a class
+    /// F# generates or a function it lifted out of another, the type whose code creates or calls
+    /// it, wherever F# nests it.
     /// </summary>
     public static (IReadOnlyList<ISymbol> Users, IReadOnlyList<AttributeCarriers.Undecided> Undecided) UsersOf(
         MetadataFile file, MetadataModule module, ITypeDefinition type,
-        Func<MethodDefinitionHandle, IEnumerable<MethodDefinitionHandle>> bodiesShowing)
+        Func<MethodDefinitionHandle, IEnumerable<MethodDefinitionHandle>> bodiesShowing,
+        Func<IEntity, ITypeDefinition> around)
     {
         var scan = new TypeUsageScanner(file, module, type, bodiesShowing);
         var users = scan.UsedBy().Where(NotItsOwn).ToList();
@@ -155,8 +167,8 @@ public sealed class TypeUsageScanner
         // are users.
         bool NotItsOwn(ISymbol user)
         {
-            for (var declaring = (user as IEntity)?.DeclaringTypeDefinition; declaring is not null;
-                 declaring = declaring.DeclaringTypeDefinition)
+            for (var declaring = user is IEntity entity ? around(entity) : null; declaring is not null;
+                 declaring = around(declaring))
             {
                 if (type.Equals(declaring))
                     return false;
@@ -355,10 +367,10 @@ public sealed class TypeUsageScanner
     /// <c>!0</c>, <c>!1</c>, since their names are in the other assembly.
     /// </summary>
     /// <param name="Called">
-    /// For a method, what the decompiler's type system makes of its first row: the method's
-    /// declaration where the reference search found its library, and otherwise a stand-in
-    /// that knows the row's signature alone. Null for a field and for a row that cannot be
-    /// read.
+    /// For a method, the method the record of calls reads its rows as (<see cref="CallRows"/>):
+    /// the declaration the decompiler's type system finds for its first row where every row was
+    /// read from a declaration, and otherwise a method that knows the rows' signature alone.
+    /// Null for a field and for a row that cannot be read.
     /// </param>
     /// <param name="TypeParameterCount">
     /// For a generic method, the count of its own type parameters, which its signature gives;
@@ -374,7 +386,9 @@ public sealed class TypeUsageScanner
 
     /// <summary>
     /// The members of the type the assembly references, by name and signature. A reference
-    /// row the metadata reader cannot decode is skipped, as everywhere else in the scan.
+    /// row the metadata reader cannot decode is skipped, as everywhere else in the scan. A
+    /// method is the one the record of calls reads its rows as (<see cref="CallRows"/>), which
+    /// records the rows its keyword was not read from.
     /// </summary>
     public IReadOnlyList<ReferencedMember> ReferencedMembers()
     {
@@ -413,6 +427,9 @@ public sealed class TypeUsageScanner
                     returnType = signature.ReturnType;
                     typeParameterCount = signature.GenericParameterCount;
                     called = _inReferences?.ResolveMethod(group.Value.Rows[0], default);
+                    if (called is not null)
+                        called = _calls.Read(_inReferences, called, group.Value.Rows,
+                            row => _inReferences.ResolveMethod(row, default));
                 }
                 catch (Exception e) when (Decoding.Failed(e))
                 {

@@ -200,10 +200,10 @@ public sealed class ForwardedTypeTests : IClassFixture<ForwardedTypeTests.Forwar
     // the name means the referenced one.
     [Theory]
     [InlineData("Shop.Tuple",
-        "Type name 'Shop.Tuple' matches 2 types this assembly forwards: Shop.Tuple<>, Shop.Tuple<,>. Name one as listed.")]
+        "Type name 'Shop.Tuple' matches 2 types this assembly forwards: Shop.Tuple<,>, Shop.Tuple<>. Name one as listed.")]
     [InlineData("Shop.Pair",
         $"Type name 'Shop.Pair' matches 3 types: this assembly references Shop.Pair<,,> from {ToCore}; " +
-        $"it forwards Shop.Pair<>, Shop.Pair<,> to {ToCore}. Name one as listed.")]
+        $"it forwards Shop.Pair<,>, Shop.Pair<> to {ToCore}. Name one as listed.")]
     [InlineData("Shop.Dial",
         $"Type name 'Shop.Dial' matches 2 types: this assembly defines Shop.Dial<>; it forwards Shop.Dial<,> to {ToCore}. " +
         "Name one as listed.")]
@@ -212,8 +212,8 @@ public sealed class ForwardedTypeTests : IClassFixture<ForwardedTypeTests.Forwar
     [InlineData("Shop.Crate", $"Shop.Crate is not defined in this assembly; it comes from {ToCore}.")]
     [InlineData("Shop.Pair<,,,>",
         $"Type not found: Shop.Pair<,,,>. Types of that name: this assembly references Shop.Pair<,,> from {ToCore}; " +
-        $"it forwards Shop.Pair<>, Shop.Pair<,> to {ToCore}.")]
-    [InlineData("Shop.Tuple<,,>", "Type not found: Shop.Tuple<,,>. Types of that name: Shop.Tuple<>, Shop.Tuple<,>.")]
+        $"it forwards Shop.Pair<,>, Shop.Pair<> to {ToCore}.")]
+    [InlineData("Shop.Tuple<,,>", "Type not found: Shop.Tuple<,,>. Types of that name: Shop.Tuple<,>, Shop.Tuple<>.")]
     [InlineData("Shop.Nothing", "Type not found: Shop.Nothing.")]
     public async Task ListMembers_ANameForwardedTypesShare_ReadsThemBesideTheDefinedAndReferencedTypes(
         string typeName, string error)

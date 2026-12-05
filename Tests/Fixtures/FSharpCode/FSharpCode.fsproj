@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-only fixture, in F#: a call in each shape of code F# generates apart from the function it
+    is written in, a lambda, a closure, an inner function, a sequence and a task expression, an
+    object expression, a lambda inside a lambda, a module value's initializer, a lambda in a
+    member of a class in the module and of a class outside it, the lambda of a primed function
+    and of an active pattern, two inner functions written in a lambda that call each other, a
+    generic inner function whose code F# writes into a specialized class, and a delegate made of
+    a lambda that captures nothing, each of which ILens reports under that function. A class with
+    member val properties, a record and a union, whose fields F# reads and sets in place of the
+    properties, show that ILens names the property for such a field, as it does for a module
+    value. FSharpCode2
+    compiles a copy of the code moved down by two lines, with one lambda's body and one string
+    changed and one function added. Not consumed by Tests' source code; only its compiled output
+    is inspected by the ILens server during the e2e suite.
+
+    Optimized in every configuration, as F# libraries ship. FSharp.Core lands in the output, and
+    Tests.csproj puts it beside the fixture in the test output, so that the server reads the
+    library the code calls. No AssemblyInfo is generated: F# makes a class of it named after the
+    project, which would differ between the two builds.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Optimize>true</Optimize>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Code.fs" />
+  </ItemGroup>
+
+</Project>

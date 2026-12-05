@@ -56,6 +56,18 @@ namespace ILens;
 /// compiler generated.
 /// </para>
 /// <para>
+/// A read or write of the field that holds the value of a property whose accessors a compiler
+/// wrote is a use of the property in the same way
+/// (<see cref="CompilerGeneratedFilter.PropertyOf"/>), outside the property's own accessors: C#
+/// writes the property where a constructor sets a get-only one and where an initializer sets
+/// one, VB code names the field <c>_X</c> itself, and F# reads and writes the field of a
+/// <c>member val</c>, a record, a union case or a module value wherever its source names the
+/// property. Inside the accessors, the lambdas they hold
+/// included, the field is the property's own storage, which the decompiled code writes as
+/// <c>get;</c>, <c>set;</c> or <c>field</c>, so it stays a generated field there and uses on
+/// the property does not list the property itself.
+/// </para>
+/// <para>
 /// Each of the method's parts (<see cref="AssemblyHost.MethodParts"/>) is read with its own
 /// type parameters, those of its class and its own. A type parameter then resolves to the one
 /// the source names, <c>List&lt;T&gt;.Add(T)</c>, and a member the method and one of its
@@ -79,18 +91,24 @@ public static class MethodUseScanner
 {
     /// <summary>
     /// What the bodies of <paramref name="parts"/>, methods of <paramref name="module"/>, use.
-    /// A symbol several instructions name is listed once for each. Not thread-safe: the caller
-    /// holds the host's lock.
+    /// A symbol several instructions name is listed once for each. A method read from a member
+    /// reference row is listed as <paramref name="calls"/> reads it (<see cref="CallRows"/>), which
+    /// records the row where the method's keyword is unknown. <paramref name="owner"/> is the row
+    /// of the property or event whose accessor the parts are or were written in, or nil, so that
+    /// the property's own backing field stays a field. Not thread-safe: the caller holds the
+    /// host's lock.
     /// </summary>
-    public static IReadOnlyList<ISymbol> Scan(MetadataModule module, IEnumerable<MethodDefinitionHandle> parts)
+    public static IReadOnlyList<ISymbol> Scan(MetadataModule module, IEnumerable<MethodDefinitionHandle> parts,
+        CallRows calls, EntityHandle owner)
     {
         var used = new List<ISymbol>();
         foreach (var part in parts)
-            ScanBody(module, part, used);
+            ScanBody(module, part, used, calls, owner);
         return used;
     }
 
-    private static void ScanBody(MetadataModule module, MethodDefinitionHandle handle, List<ISymbol> used)
+    private static void ScanBody(MetadataModule module, MethodDefinitionHandle handle, List<ISymbol> used,
+        CallRows calls, EntityHandle owner)
     {
         var file = module.MetadataFile;
         var definition = file.Metadata.GetMethodDefinition(handle);
@@ -155,7 +173,9 @@ public static class MethodUseScanner
                         or HandleKind.MemberReference or HandleKind.MethodSpecification:
                         if (Decoding.OrNull(() => module.ResolveEntity(token, context)) is { } member)
                         {
-                            members.Add(EventOrMember(member));
+                            if (member is IMethod called && MemberReferenceOf(file.Metadata, token) is { } row)
+                                member = calls.Read(module, called, row);
+                            members.Add(HolderOrMember(member, module, owner));
                             if (member is IField { Name: BuilderField } builder)
                                 AddMachineryOf(builder.DeclaringTypeDefinition, machinery);
                         }
@@ -182,13 +202,37 @@ public static class MethodUseScanner
     private const string BuilderField = "<>t__builder";
 
     /// <summary>
-    /// The event whose subscribers <paramref name="member"/> holds, with the type arguments the
-    /// code gives the field, or <paramref name="member"/> itself for anything else.
+    /// The member reference row a method token names: the token itself, or the method of a
+    /// method specification. Null for a method the assembly defines.
     /// </summary>
-    private static IEntity EventOrMember(IEntity member) =>
-        member is IField field && CompilerGeneratedFilter.EventOf(field) is { } evt
-            ? field is SpecializedMember { Substitution: var substitution } ? evt.Specialize(substitution) : evt
-            : member;
+    private static MemberReferenceHandle? MemberReferenceOf(MetadataReader metadata, EntityHandle token) =>
+        token.Kind switch
+        {
+            HandleKind.MemberReference => (MemberReferenceHandle)token,
+            HandleKind.MethodSpecification
+                when metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method is
+                    { Kind: HandleKind.MemberReference } method => (MemberReferenceHandle)method,
+            _ => null,
+        };
+
+    /// <summary>
+    /// The event whose subscribers <paramref name="member"/> holds, or the property whose value
+    /// it holds where that property is not <paramref name="owner"/>, a row of
+    /// <paramref name="module"/>, each with the type arguments the code gives the field, or
+    /// <paramref name="member"/> itself for anything else.
+    /// </summary>
+    private static IEntity HolderOrMember(IEntity member, MetadataModule module, EntityHandle owner)
+    {
+        if (member is not IField field)
+            return member;
+        IMember holder = CompilerGeneratedFilter.EventOf(field);
+        if (holder is null && CompilerGeneratedFilter.PropertyOf(field) is { } property
+            && !(property.ParentModule == module && property.MetadataToken == owner))
+            holder = property;
+        if (holder is null)
+            return member;
+        return field is SpecializedMember { Substitution: var substitution } ? holder.Specialize(substitution) : holder;
+    }
 
     /// <summary>
     /// Adds the types of the fields <paramref name="generatedClass"/> keeps an async method's

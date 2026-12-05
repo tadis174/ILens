@@ -8,17 +8,19 @@ namespace Tests;
 /// Burst names what it adds with '$', which C# cannot, so no fixture project can produce it. The
 /// class BurstShaped.Container has a method Compute that only calls
 /// Compute_HHHHHHHH$BurstDirectCall.Invoke, which calls Compute$BurstManaged, the copy of Compute's
-/// code that Burst keeps; and Initialize$Compute_HHHHHHHH$BurstDirectCall, which starts the
-/// wrapper.
+/// code that Burst keeps; Initialize$Compute_HHHHHHHH$BurstDirectCall, which starts the wrapper;
+/// and Helper(int), which returns what it is given, for a copy whose code calls into its own
+/// assembly.
 /// </summary>
 internal static class BurstShapedAssembly
 {
     /// <summary>
     /// Write the assembly to a new file in the test output and return its path.
     /// <paramref name="counter"/> is the eight hexadecimal digits Burst numbers its wrappers by, and
-    /// <paramref name="emitCode"/> writes the body of Compute$BurstManaged, which returns an int.
+    /// <paramref name="emitCode"/> writes the body of Compute$BurstManaged, which returns an int,
+    /// given the class's method Helper(int) to call.
     /// </summary>
-    public static string Write(string counter, Action<ILGenerator> emitCode)
+    public static string Write(string counter, Action<ILGenerator, MethodInfo> emitCode)
     {
         var path = Path.Combine(AppContext.BaseDirectory, $"BurstShaped_{Guid.NewGuid():N}.dll");
         var assembly = new PersistedAssemblyBuilder(
@@ -27,9 +29,16 @@ internal static class BurstShapedAssembly
         var container = module.DefineType("BurstShaped.Container",
             TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class);
 
+        var helper = container.DefineMethod("Helper",
+            MethodAttributes.Public | MethodAttributes.Static, typeof(int), [typeof(int)]);
+        helper.DefineParameter(1, ParameterAttributes.None, "value");
+        var helperCode = helper.GetILGenerator();
+        helperCode.Emit(OpCodes.Ldarg_0);
+        helperCode.Emit(OpCodes.Ret);
+
         var copy = container.DefineMethod("Compute$BurstManaged",
             MethodAttributes.Public | MethodAttributes.Static, typeof(int), Type.EmptyTypes);
-        emitCode(copy.GetILGenerator());
+        emitCode(copy.GetILGenerator(), helper);
 
         var wrapper = container.DefineNestedType($"Compute_{counter}$BurstDirectCall",
             TypeAttributes.NestedAssembly | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class);
@@ -61,9 +70,17 @@ internal static class BurstShapedAssembly
     }
 
     /// <summary>Writes a body that returns <paramref name="value"/> with the short form of ldc.i4.</summary>
-    public static Action<ILGenerator> Returns(int value) => il =>
+    public static Action<ILGenerator, MethodInfo> Returns(int value) => (il, _) =>
     {
         il.Emit(OpCodes.Ldc_I4_S, (sbyte)value);
+        il.Emit(OpCodes.Ret);
+    };
+
+    /// <summary>Writes a body that returns what the class's Helper returns for <paramref name="value"/>.</summary>
+    public static Action<ILGenerator, MethodInfo> CallsHelper(int value) => (il, helper) =>
+    {
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)value);
+        il.Emit(OpCodes.Call, helper);
         il.Emit(OpCodes.Ret);
     };
 

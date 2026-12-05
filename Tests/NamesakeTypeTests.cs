@@ -86,7 +86,7 @@ public sealed class NamesakeTypeTests : IClassFixture<ILensServerFixture>
         Assert.True(result.IsError, $"Expected an error, got: {text}");
         Assert.Equal(
             $"Error: ArgumentException: ExternalLib.Namesakes.Marker is not defined in this assembly; it comes from {Origin}. " +
-            "This assembly defines ExternalLib.Namesakes.Marker<>, ExternalLib.Namesakes.Marker<,>.",
+            "This assembly defines ExternalLib.Namesakes.Marker<,>, ExternalLib.Namesakes.Marker<>.",
             text);
     }
 

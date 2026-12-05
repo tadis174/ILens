@@ -49,7 +49,8 @@ public static class CallSiteReport
         if (byParameter)
             targets = OverloadsWith(targets, parameterName, nonDefaultOnly, typeDisplay, methodName);
 
-        // One method is named in full where another of its name would read alike.
+        // One method is named in full where another of its name would read alike, or where a
+        // short name in its line would stand for two classes.
         var subject = targets.Count == 1
             ? ReferenceFormatter.NameAmong(targets[0], namesakes(targets[0]),
                 (method, full) => ReferenceFormatter.FormatMethodReference(method, full))

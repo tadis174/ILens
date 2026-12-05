@@ -42,14 +42,14 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
         "1 user of " + Hiding +"Shadowing.Internal() [declared]:\n" +
         Hiding +"OfShadowing.Internal(Shadowing)")]
     [InlineData("Shadowing", "Level", "used_by",
-        "2 users of " + Hiding +"Shadowing.Level [declared] (via get_Level, set_Level):\n" +
+        "2 users of " + Hiding +"Shadowing.Level [declared] (via get_Level, set_Level, the backing field):\n" +
         Hiding +"OfShadowing.ReadLevel(Shadowing)\n" +
         Hiding +"OfShadowing.SetLevel(Shadowing)")]
     [InlineData("Shadowing", "Level", "read_by",
-        "1 reader of " + Hiding +"Shadowing.Level [declared] (via get_Level):\n" +
+        "1 reader of " + Hiding +"Shadowing.Level [declared] (via get_Level, the backing field):\n" +
         Hiding +"OfShadowing.ReadLevel(Shadowing)")]
     [InlineData("Shadowing", "Level", "assigned_by",
-        "1 writer of " + Hiding +"Shadowing.Level [declared] (via set_Level):\n" +
+        "1 writer of " + Hiding +"Shadowing.Level [declared] (via set_Level, the backing field):\n" +
         Hiding +"OfShadowing.SetLevel(Shadowing)")]
     [InlineData("Shadowing", "set_Level", "used_by",
         "1 user of " + Hiding +"Shadowing.set_Level(int) [declared]:\n" +
@@ -117,7 +117,7 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
         Hiding +"OfShadowed.ThroughShadowing(Shadowing)\n" +
         Hiding +"OfShadowed.WithNew(Shadowed)")]
     [InlineData("Shadowed", "Level", "used_by",
-        "2 users of " + Hiding +"Shadowed.Level [declared] (via get_Level, set_Level):\n" +
+        "2 users of " + Hiding +"Shadowed.Level [declared] (via get_Level, set_Level, the backing field):\n" +
         Hiding +"OfShadowed.ReadLevel(Shadowed)\n" +
         Hiding +"OfShadowed.SetLevel(Shadowed)")]
     [InlineData("Bin<>", "Put", "used_by",

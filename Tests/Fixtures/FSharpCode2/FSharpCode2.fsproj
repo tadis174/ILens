@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Twin of FSharpCode, for the comparison tests. Its Code.fs is FSharpCode's with two lines more
+    below the namespace, which move every line of the code down and so rename every class and
+    method F# names after a line, with the lambda in viaChangedLambda calling inChangedLambda with
+    x + 1, with viaText returning "line@2" for "line@1", and with one function more at the end of
+    the module Generic, viaRenumbering, whose inner function has the name of viaSpecialized's, so
+    that F# numbers that one's class anew; and nothing else, so a comparison of the two assemblies
+    reports those two changes and the added function. A change to FSharpCode/Code.fs is made here
+    too. The assembly keeps FSharpCode's name, which F# writes into the namespace of its startup
+    classes, and lands in the test output as Shifted\FSharpCode.dll.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>FSharpCode</AssemblyName>
+    <Optimize>true</Optimize>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Code.fs" />
+  </ItemGroup>
+
+</Project>

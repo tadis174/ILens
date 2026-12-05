@@ -107,7 +107,7 @@ public static class SearchCodeTool
         }
         var metadata = ((MetadataModule)host.TypeSystem.MainModule).MetadataFile.Metadata;
         return Format(hits, failed, limit, $"matching {regex}{scope.Label}",
-            host.NotCheckedBrokenBodies(scope.Methods(metadata)));
+            host.NotCheckedBrokenBodies(scope.Methods(metadata), shownApartAsIs: true));
     }
 
     /// <summary>
@@ -184,7 +184,8 @@ public static class SearchCodeTool
         /// One type with the types nested in it. A type is decompiled with its outermost type,
         /// so that is the text needed. A generated type named here is searched whatever
         /// <paramref name="includeGenerated"/> says: it was asked for by name, and an empty
-        /// answer would read as "no match".
+        /// answer would read as "no match". The global type's members are judged by their own
+        /// names (<see cref="CompilerGeneratedFilter.IsGeneratedWhole"/>).
         /// </summary>
         public static Scope OfType(ITypeDefinition type, bool includeGenerated)
         {
@@ -200,7 +201,7 @@ public static class SearchCodeTool
             }
             Add(type);
             return new Scope([(TypeDefinitionHandle)outermost.MetadataToken], within,
-                includeGenerated || CompilerGeneratedFilter.IsCompilerGenerated(type),
+                includeGenerated || CompilerGeneratedFilter.IsGeneratedWhole(type),
                 $" in {ReferenceFormatter.FormatTypeName(type)}", type);
         }
 
@@ -215,7 +216,7 @@ public static class SearchCodeTool
                 host.Resolver.RequireNamespace(@namespace);
             var types = host.TypeSystem.MainModule.TopLevelTypeDefinitions
                 .Where(type => !byNamespace || type.Namespace == @namespace)
-                .Where(type => includeGenerated || !CompilerGeneratedFilter.IsCompilerGenerated(type))
+                .Where(type => includeGenerated || !CompilerGeneratedFilter.IsGeneratedWhole(type))
                 .Select(type => (TypeDefinitionHandle)type.MetadataToken)
                 .ToList();
             return new Scope(types, null, includeGenerated, byNamespace ? $" in namespace {@namespace}" : "");

@@ -63,6 +63,10 @@ public static class DecompileTool
             if (!string.IsNullOrEmpty(member_name)
                 && resolver.FindExtensionThrough(external, member_name, hint) is { } extension)
                 return DecompileExtension(host, extension);
+            // A hint that fits neither the type's methods of the name nor the extension methods
+            // gets the error that names them, not where the type comes from.
+            if (!string.IsNullOrEmpty(member_name) && resolver.NoOverloadThrough(external, member_name, hint) is { } noOverload)
+                throw noOverload;
             type = resolver.ResolveType(type_name);
         }
 
@@ -88,14 +92,14 @@ public static class DecompileTool
         // inherited or extension origin is reported beside it; an extension method is named
         // under the class that declares it, with the type it extends in the mark. Where another
         // member of the name would read alike, it is written in full, since it is all that shows
-        // which came back.
+        // which came back, and so it is where a short name in it would stand for two classes.
         var typeDisplay = ReferenceFormatter.FormatTypeName(type);
         IReadOnlyList<IMember> namesakes = symbol is IMember member ? resolver.Namesakes(type, member) : [];
         var (reference, source) = symbol switch
         {
             IMethod method => (ReferenceFormatter.NameAmong(method, namesakes.OfType<IMethod>(),
                     (m, full) => ReferenceFormatter.FormatResolvedSignature(m, type, full)),
-                host.DecompileMethod(method)),
+                host.DecompileMethod(method) + host.CodeShownApart(method)),
             IProperty property => (ReferenceFormatter.NameAmong(property, namesakes.OfType<IProperty>(),
                     (p, full) => $"{typeDisplay}.{p.Name}{ReferenceFormatter.FormatIndices(p, full)}"),
                 host.DecompileProperty(property)),
@@ -121,6 +125,7 @@ public static class DecompileTool
         var reference = ReferenceFormatter.NameAmong(extension.Method, extension.Namesakes,
             (method, full) => ReferenceFormatter.FormatResolvedSignature(method, extension.Type, full));
         var notChecked = extension.NotChecked is null ? "" : $"\n// {extension.NotChecked}";
-        return $"// {reference} {extension.Origin.Format()}{notChecked}\n{host.DecompileMethod(extension.Method)}";
+        return $"// {reference} {extension.Origin.Format()}{notChecked}\n{host.DecompileMethod(extension.Method)}" +
+            host.CodeShownApart(extension.Method);
     }
 }

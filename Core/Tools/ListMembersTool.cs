@@ -33,16 +33,25 @@ public static class ListMembersTool
         if (include_inherited)
         {
             // The base classes another assembly defines come from the assembly's references,
-            // since ILens's own type system holds none of them.
+            // since ILens's own type system holds none of them; for an interface, its base
+            // interfaces, each before its own. System.Object's members are left out.
             typesToScan.AddRange(TypeWalker.WalkConstructedBaseTypes(type));
             var external = lease.Host.ReadExternalBases(type);
             typesToScan.AddRange(external.Levels);
             unread = external.Unread;
         }
 
+        // A base class's member is hidden by a class below it, each of which derives from it; of
+        // an interface's base interfaces, only by one that derives from its interface, since two
+        // that do not derive from one another both bring a member of a name, as C# sees it.
+        Func<ITypeDefinition, ITypeDefinition, bool> hides = type.Kind == TypeKind.Interface
+            ? (below, level) => below.Equals(type) || lease.Host.Resolver.DerivesFrom(below, level)
+            : (_, _) => true;
+
         // A generated type named here is listed whatever the switch says: it was asked for by
-        // name, and an empty answer would read as "it has no members".
-        var includeGenerated = include_compiler_generated || CompilerGeneratedFilter.IsCompilerGenerated(type);
+        // name, and an empty answer would read as "it has no members". The global type's members
+        // are judged by their own names.
+        var includeGenerated = include_compiler_generated || CompilerGeneratedFilter.IsGeneratedWhole(type);
 
         // The members of a C# 14 extension block are listed under their block, as the decompiled
         // class declares them, and the methods the compiler made of them not among the methods.
@@ -68,18 +77,18 @@ public static class ListMembersTool
 
             // The type's own constructors only: C# does not inherit them.
             if (kindSet.Contains(MemberKind.Method))
-                Add(Noun.Regular("method"), Collect(typesToScan, type,
+                Add(Noun.Regular("method"), Collect(typesToScan, type, hides,
                     t => t.DeclaredMethods().Where(m => !m.IsAccessor && (!m.IsConstructor || t.Equals(type))
                         && extensions?.InfoOfImplementationMember(m) is null),
                     Passes, withGenerated));
             if (kindSet.Contains(MemberKind.Property))
-                Add(new Noun("property", "properties"), Collect(typesToScan, type, t => t.Properties,
+                Add(new Noun("property", "properties"), Collect(typesToScan, type, hides, t => t.Properties,
                     Passes, withGenerated));
             if (kindSet.Contains(MemberKind.Field))
-                Add(Noun.Regular("field"), Collect(typesToScan, type, t => t.Fields,
+                Add(Noun.Regular("field"), Collect(typesToScan, type, hides, t => t.Fields,
                     Passes, withGenerated));
             if (kindSet.Contains(MemberKind.Event))
-                Add(Noun.Regular("event"), Collect(typesToScan, type, t => t.Events,
+                Add(Noun.Regular("event"), Collect(typesToScan, type, hides, t => t.Events,
                     Passes, withGenerated));
             if (extensions != null)
                 collected.AddRange(CollectBlocks(extensions, kindSet, visible, NameMatches, withGenerated));
@@ -123,7 +132,7 @@ public static class ListMembersTool
             sb.Append('\n').Append(notShown);
         if (unread != null)
             sb.Append('\n').Append(
-                $"Not shown: what {unread.TypeName} and its base types declare; {unread.Reason}");
+                $"Not shown: what {unread.AndBaseTypes} declare; {unread.Reason}");
 
         return sb.ToString();
     }
@@ -136,23 +145,26 @@ public static class ListMembersTool
     private static List<string> Collect(
         List<IType> typesToScan,
         ITypeDefinition declaredOn,
+        Func<ITypeDefinition, ITypeDefinition, bool> hides,
         Func<ITypeDefinition, IEnumerable<IMember>> selector,
         Func<IEntity, bool> passes,
         bool includeGenerated)
     {
-        // Walk derived → base. A base member is left out where a class below declares one that
-        // hides it as C# does, so an override hides the declaration it overrides; two members of
-        // one type are always two members, and none hides another. A base member prints as its
-        // type declares it but is keyed as declaredOn sees it: a generic base declares in its type
-        // parameters what an override takes as the type arguments the chain gives them.
-        var hidden = new HashSet<string>(StringComparer.Ordinal);
+        // Walk derived → base. A base member is left out where a type below that derives from its
+        // type (hides) declares one that hides it as C# does, so an override hides the declaration
+        // it overrides; two members of one type are always two members, and none hides another,
+        // nor do those of two base interfaces that do not derive from one another. A base member
+        // prints as its type declares it but is keyed as declaredOn sees it: a generic base
+        // declares in its type parameters what an override takes as the type arguments the chain
+        // gives them.
+        var declaredAt = new Dictionary<string, List<ITypeDefinition>>(StringComparer.Ordinal);
         var members = new List<(IMember Member, string Origin)>();
 
         foreach (var scanned in typesToScan)
         {
             var t = scanned.GetDefinition()!;
             var substitution = scanned.GetSubstitution();
-            var origin = t.Equals(declaredOn) ? "" : $"  [from {ReferenceFormatter.FormatTypeName(t)}]";
+            var origin = t.Equals(declaredOn) ? "" : OriginMark(scanned, typesToScan);
             var declared = new List<string>();
             foreach (var member in selector(t))
             {
@@ -161,18 +173,26 @@ public static class ListMembersTool
                 if (!includeGenerated && CompilerGeneratedFilter.IsCompilerGenerated(member))
                     continue;
                 var key = MemberKey(member.Specialize(substitution));
-                if (hidden.Contains(key))
+                if (declaredAt.TryGetValue(key, out var declaringBelow) && declaringBelow.Any(below => hides(below, t)))
                     continue;
                 declared.Add(key);
                 members.Add((member, origin));
             }
-            hidden.UnionWith(declared);
+            foreach (var key in declared)
+            {
+                if (!declaredAt.TryGetValue(key, out var levels))
+                    declaredAt[key] = levels = [];
+                levels.Add(t);
+            }
         }
 
-        // A declaration that reads alike another's is written in full; the mark of the class a
-        // member comes from is no part of the comparison, since the two still read as one member.
+        // A declaration that reads alike another's is written in full, and so is one in which a
+        // short name would stand for two classes, within it, beside its member's class or among the
+        // declarations of its name; the mark of the class a member comes from is no part of the
+        // comparison, since the two still read as one member.
         var declaration = ReferenceFormatter.Distinguishing(members.Select(entry => entry.Member),
-            SignatureFormatter.FormatMember, member => SignatureFormatter.FormatMember(member, full: true));
+            SignatureFormatter.FormatMember, member => SignatureFormatter.FormatMember(member, full: true),
+            SignatureFormatter.DeclarationNames);
         return members
             .Select(entry => (entry.Member, Line: ObsoleteMark(entry.Member) + declaration(entry.Member) + entry.Origin))
             .OrderBy(entry => entry.Member is IMethod { IsConstructor: true } ? 0 : 1)
@@ -180,6 +200,20 @@ public static class ListMembersTool
             .ThenBy(entry => entry.Line, StringComparer.Ordinal)
             .Select(entry => entry.Line)
             .ToList();
+    }
+
+    /// <summary>
+    /// The mark of what <paramref name="scanned"/>, a level of <paramref name="typesToScan"/> other
+    /// than the type listed, brings: its type's definition, or the construction it came by where
+    /// the levels hold more than one construction of that type, as an interface over
+    /// IEquatable&lt;int&gt; and IEquatable&lt;string&gt; does, whose two Equals methods would
+    /// otherwise read alike.
+    /// </summary>
+    private static string OriginMark(IType scanned, List<IType> typesToScan)
+    {
+        var definition = scanned.GetDefinition()!;
+        var constructions = typesToScan.Count(level => definition.Equals(level.GetDefinition()));
+        return $"  [from {ReferenceFormatter.FormatTypeName(constructions > 1 ? scanned : definition)}]";
     }
 
     /// <summary>
@@ -195,7 +229,7 @@ public static class ListMembersTool
         foreach (var scanned in typesToScan)
         {
             var t = scanned.GetDefinition()!;
-            var origin = t.Equals(declaredOn) ? "" : $"  [from {ReferenceFormatter.FormatTypeName(t)}]";
+            var origin = t.Equals(declaredOn) ? "" : OriginMark(scanned, typesToScan);
             foreach (var nested in t.NestedTypes)
             {
                 if (!passes(nested))
@@ -273,7 +307,8 @@ public static class ListMembersTool
         foreach (var (block, members) in blocks)
         {
             var declaration = ReferenceFormatter.Distinguishing(members.Select(entry => entry.Member),
-                SignatureFormatter.FormatMember, member => SignatureFormatter.FormatMember(member, full: true));
+                SignatureFormatter.FormatMember, member => SignatureFormatter.FormatMember(member, full: true),
+                SignatureFormatter.DeclarationNames);
             var lines = members
                 .Select(entry => (entry.Member, Line: ObsoleteMark(entry.Member) + declaration(entry.Member)
                     + MethodsMark(entry.Member, entry.Methods)))

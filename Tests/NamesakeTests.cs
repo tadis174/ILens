@@ -9,7 +9,9 @@ namespace Tests;
 /// parameters after its name, and a method made for type arguments with those arguments, so
 /// such methods print apart, and a conversion operator with its return type. A line that would
 /// read alike another line of its answer, and the member asked about where a namesake of it
-/// would, is written in full. member_name reads brackets after a name as the count of type
+/// would, is written in full, and so is a line in which a short name would stand for two
+/// classes, within it, beside its member's class or among the lines of its member's name.
+/// member_name reads brackets after a name as the count of type
 /// parameters, and a name without them means the methods without type parameters where the name
 /// has both. A hint is held as an exact fit first, and return_type selects by the return type.
 /// list_members lists every member of a type and leaves out a base class's member only where a
@@ -159,6 +161,103 @@ public sealed class NamesakeTests : IClassFixture<ILensServerFixture>
             $"static {Namesakes}.Voucher.op_Implicit(int) → Voucher\n" +
             $"static {Namesakes}.Voucher.op_Implicit(int?) → Voucher",
             await CallToolText("find_methods", Question("Voucher")));
+    }
+
+    // A line is written in full also where its short form would let one name stand for two
+    // classes: within the line, beside its member's class, which the reference form writes before
+    // the member's name and under which list_members lists the declaration, or among the lines of
+    // its member's name, as Clip's two lines, which read apart by a default alone. A line whose
+    // short names each stand for one class stays short, as Lone's, Mirror's and Twin's, and so
+    // does find_methods' line of Blend, which writes no condition and so names one Badge.
+    [Fact]
+    public async Task ListMembers_WritesALineInFull_WhereAShortNameWouldStandForTwoClasses()
+    {
+        Assert.Equal(
+            $"11 members of public class {Namesakes}.Teller:\n" +
+            "10 methods:\n" +
+            "  public Teller()\n" +
+            $"  public void Blend<T>({Namesakes}.Alpha.Badge badge) where T : {Namesakes}.Beta.Badge\n" +
+            $"  public void Clip({Namesakes}.Alpha.Badge badge = null)\n" +
+            $"  public void Clip({Namesakes}.Beta.Badge badge)\n" +
+            $"  public void Convert({Namesakes}.Alpha.Badge from, {Namesakes}.Beta.Badge to)\n" +
+            $"  public {Namesakes}.Beta.Badge Craft({Namesakes}.Alpha.Badge from)\n" +
+            "  public void Lone(Badge badge)\n" +
+            "  public void Mirror(Badge first, Badge second)\n" +
+            $"  public void Nest({Namesakes}.Box.Entry box, {Namesakes}.Bag.Entry bag)\n" +
+            $"  public System.Collections.Generic.List<{Namesakes}.Alpha.Badge> Pluck({Namesakes}.Beta.Badge badge)\n" +
+            "1 property:\n" +
+            $"  public {Namesakes}.Beta.Badge Item[{Namesakes}.Alpha.Badge key] {{ get; }}",
+            await CallToolText("list_members", Question("Teller")));
+
+        Assert.Equal(
+            $"3 members of public class {Namesakes}.Alpha.Badge:\n" +
+            "3 methods:\n" +
+            "  public Badge()\n" +
+            $"  public void Merge({Namesakes}.Beta.Badge other)\n" +
+            "  public void Twin(Badge other)",
+            await CallToolText("list_members", Question("Alpha.Badge")));
+    }
+
+    [Fact]
+    public async Task FindMethods_WritesALineInFull_WhereAShortNameWouldStandForTwoClasses()
+    {
+        Assert.Equal(
+            "10 methods:\n" +
+            $"{Namesakes}.Teller..ctor() → void\n" +
+            $"{Namesakes}.Teller.Blend<T>(Badge) → void\n" +
+            $"{Namesakes}.Teller.Clip({Namesakes}.Alpha.Badge) → void\n" +
+            $"{Namesakes}.Teller.Clip({Namesakes}.Beta.Badge) → void\n" +
+            $"{Namesakes}.Teller.Convert({Namesakes}.Alpha.Badge, {Namesakes}.Beta.Badge) → void\n" +
+            $"{Namesakes}.Teller.Craft({Namesakes}.Alpha.Badge) → {Namesakes}.Beta.Badge\n" +
+            $"{Namesakes}.Teller.Lone(Badge) → void\n" +
+            $"{Namesakes}.Teller.Mirror(Badge, Badge) → void\n" +
+            $"{Namesakes}.Teller.Nest({Namesakes}.Box.Entry, {Namesakes}.Bag.Entry) → void\n" +
+            $"{Namesakes}.Teller.Pluck({Namesakes}.Beta.Badge) → System.Collections.Generic.List<{Namesakes}.Alpha.Badge>",
+            await CallToolText("find_methods", Question("Teller")));
+
+        Assert.Equal(
+            "3 methods:\n" +
+            $"{Namesakes}.Alpha.Badge..ctor() → void\n" +
+            $"{Namesakes}.Alpha.Badge.Merge({Namesakes}.Beta.Badge) → void\n" +
+            $"{Namesakes}.Alpha.Badge.Twin(Badge) → void",
+            await CallToolText("find_methods", Question("Alpha.Badge")));
+    }
+
+    // analyze names the member asked about, and each member it lists, by the same rule, and so
+    // does decompile's header; a caller whose line names one Badge stays short.
+    [Fact]
+    public async Task Analyze_NamesAMemberInFull_WhereAShortNameInItsLineWouldStandForTwoClasses()
+    {
+        var convert = $"{Namesakes}.Teller.Convert({Namesakes}.Alpha.Badge, {Namesakes}.Beta.Badge)";
+        Assert.Equal(
+            $"1 user of {convert} [declared]:\n{Namesakes}.Patron.Enter(Teller, Badge)",
+            await Analyze($"{Namesakes}.Teller", "Convert", "used_by"));
+        Assert.Equal(
+            $"1 call to {convert}:\n{Namesakes}.Patron.Enter(Teller, Badge)\n  teller.Convert(badge, null)",
+            await Analyze($"{Namesakes}.Teller", "Convert", "call_sites"));
+        Assert.Equal(
+            $"3 symbols used by {Namesakes}.Patron.Enter(Teller, Badge) [declared]:\n" +
+            $"{Namesakes}.Alpha.Badge.Merge({Namesakes}.Beta.Badge)\n" +
+            $"{Namesakes}.Teller.Blend<{Namesakes}.Beta.Badge>({Namesakes}.Alpha.Badge)\n" +
+            convert,
+            await Analyze($"{Namesakes}.Patron", "Enter", "uses"));
+    }
+
+    [Theory]
+    [InlineData("Teller", "Convert", $"// {Namesakes}.Teller.Convert({Namesakes}.Alpha.Badge, {Namesakes}.Beta.Badge) → void")]
+    [InlineData("Alpha.Badge", "Merge", $"// {Namesakes}.Alpha.Badge.Merge({Namesakes}.Beta.Badge) → void")]
+    [InlineData("Alpha.Badge", "Twin", $"// {Namesakes}.Alpha.Badge.Twin(Badge) → void")]
+    // An inherited member is named under the type asked about, and its line is read with the
+    // class that declares it as well, which the mark after it names.
+    [InlineData("Heir", "Merge", $"// {Namesakes}.Heir.Merge({Namesakes}.Beta.Badge) → void [inherited from {Namesakes}.Alpha.Badge]")]
+    [InlineData("Heir", "Twin", $"// {Namesakes}.Heir.Twin(Badge) → void [inherited from {Namesakes}.Alpha.Badge]")]
+    public async Task Decompile_NamesAMemberInFull_WhereAShortNameInItsLineWouldStandForTwoClasses(
+        string typeName, string memberName, string header)
+    {
+        var question = Question(typeName);
+        question["member_name"] = memberName;
+
+        Assert.Equal(header, (await CallToolText("decompile", question)).Split('\n')[0]);
     }
 
     // The fixture type, the name decompile is asked for, and the header line of the answer.

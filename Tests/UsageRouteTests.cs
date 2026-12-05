@@ -69,7 +69,7 @@ public sealed class UsageRouteTests
         { Inherited + "Holder", "get_Name", "call_sites", $"No calls to {Inherited}Holder.get_Name()", Inherited + "IPart.get_Name()" },
         {
             Twins + "Both", "Level", "assigned_by",
-            $"No writers of {Twins}Both.Level [declared] (via set_Level)", Twins + "ILeft.Level"
+            $"No writers of {Twins}Both.Level [declared] (via set_Level, the backing field)", Twins + "ILeft.Level"
         },
     };
 

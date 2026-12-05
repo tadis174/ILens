@@ -87,6 +87,6 @@ internal static class UnknownArgumentFilter
         throw new ArgumentException(
             $"Unknown {subject} {string.Join(", ", unknown.Select(u => $"'{u}'"))} " +
             $"for tool '{tool.ProtocolTool.Name}'. " +
-            $"Valid arguments: {string.Join(", ", declared)}.");
+            (declared.Count == 0 ? "It takes no arguments." : $"Valid arguments: {string.Join(", ", declared)}."));
     }
 }

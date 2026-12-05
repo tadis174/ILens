@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection.Metadata;
+using System.Text;
 using System.Threading;
 using ICSharpCode.Decompiler;
 using ICSharpCode.Decompiler.CSharp;
@@ -49,9 +50,18 @@ public sealed class AssemblyHost : IDisposable
     // the first question that needs them; guarded by _decompilerLock.
     private Dictionary<MethodDefinitionHandle, Proxy> _proxies;
 
+    // The method whose code creates each class F# generates or calls each function it lifted
+    // out of another (see FSharpOrigins); read at the first question that needs them; guarded
+    // by _decompilerLock.
+    private Dictionary<EntityHandle, MethodDefinitionHandle> _fsharpOrigins;
+
     // The methods whose code breaks off inside an instruction (see BodiesBreakingOff); read at
     // the first answer that needs them; guarded by _decompilerLock.
     private IReadOnlySet<MethodDefinitionHandle> _bodiesBreakingOff;
+
+    // The member reference rows the scans read each method from whose keyword is unknown (see
+    // LibrariesOfCalls); thread-safe on its own.
+    private readonly CallRows _calls = new();
 
     /// <summary>
     /// Type system from the LoadedAssembly — symbols from this are compatible
@@ -87,6 +97,9 @@ public sealed class AssemblyHost : IDisposable
     /// </summary>
     public bool IsReferenceAssembly { get; }
 
+    /// <summary>The error for a file ILens cannot read as a .NET assembly, with the reason.</summary>
+    private ArgumentException NotAnAssembly(string reason) => new($"{AssemblyPath} is not a .NET assembly: {reason}.");
+
     /// <summary>
     /// Symbol resolver bound to this host's type system. Lazily constructed on
     /// first access. A race between concurrent readers costs at most a second
@@ -119,11 +132,30 @@ public sealed class AssemblyHost : IDisposable
         _loadedAssembly = _assemblyList.OpenAssembly(AssemblyPath);
 
         // Wait for the assembly to load and get its type system
-        // (LoadedAssembly loads asynchronously)
-        _ = _loadedAssembly.GetLoadResultAsync().GetAwaiter().GetResult();
+        // (LoadedAssembly loads asynchronously). A file that is no .NET assembly gets a sentence
+        // saying so rather than the exception of the library that reads it.
+        try
+        {
+            _ = _loadedAssembly.GetLoadResultAsync().GetAwaiter().GetResult();
+        }
+        catch (MetadataFileNotSupportedException)
+        {
+            throw NotAnAssembly("it holds no .NET metadata, as a native library does");
+        }
+        catch (BadImageFormatException e)
+        {
+            throw new ArgumentException($"{AssemblyPath} is not a .NET assembly ILens can read: {e.Message}");
+        }
+        // Library behavior, read in ICSharpCode.ILSpyX 11.2.0.10050: the load task throws
+        // MetadataFileNotSupportedException for a PE file without .NET metadata and
+        // BadImageFormatException for a format it does not read, and loads a portable program
+        // database as a metadata-only file, for which GetTypeSystemOrNull returns null. The cases:
+        // AFileThatIsNoAssembly_GetsASentenceSayingSo and ANativeLibrary_GetsASentenceSayingItIsNoAssembly
+        // in ObjectMemberTests.
         TypeSystem = _loadedAssembly.GetTypeSystemOrNull()
-            ?? throw new InvalidOperationException(
-                $"Failed to load type system from {AssemblyPath}.");
+            ?? throw (_loadedAssembly.GetMetadataFileOrNull() is { IsMetadataOnly: true }
+                ? NotAnAssembly("it holds metadata alone, as a program database does")
+                : new InvalidOperationException($"Failed to load type system from {AssemblyPath}."));
 
         // Build the decompiler separately (for C# output — needs full resolver).
         // _peFile is the assembly as ILSpyX loaded it, whose metadata and method bodies
@@ -281,9 +313,10 @@ public sealed class AssemblyHost : IDisposable
         };
 
     /// <summary>
-    /// The base classes of <paramref name="type"/> that another assembly defines, read from the
-    /// decompiler's type system, which holds every assembly the reference resolver found. See
-    /// <see cref="TypeWalker.WalkExternalBaseTypes"/>. None for a type of another module.
+    /// The base classes of <paramref name="type"/>, or for an interface its base interfaces, that
+    /// another assembly defines, read from the decompiler's type system, which holds every
+    /// assembly the reference resolver found. See <see cref="TypeWalker.WalkExternalBaseTypes"/>.
+    /// None for a type of another module.
     /// </summary>
     /// <remarks>
     /// Read without <c>_decompilerLock</c>: the type system builds what it is asked for lazily
@@ -349,6 +382,16 @@ public sealed class AssemblyHost : IDisposable
     /// </summary>
     public IReadOnlyList<UnreadLibrary> UnreadLibrariesOf(FullTypeName type) =>
         UnreadLibrary.Of(_decompiler.TypeSystem, _peFile, type);
+
+    /// <summary>
+    /// The libraries the member reference rows <paramref name="method"/> was read from name for
+    /// <paramref name="type"/>, apart: those the type system does not find the class through
+    /// (<see cref="UnreadLibrary"/>), and whether it finds it through any. Null where the scans
+    /// recorded no row for the method or none names an assembly (<see cref="CallRows"/>). Read
+    /// without <c>_decompilerLock</c>, as <see cref="ReadExternalBases"/> is.
+    /// </summary>
+    public (IReadOnlyList<UnreadLibrary> Unread, bool Found)? LibrariesOfCalls(FullTypeName type, IMethod method) =>
+        _calls.Of(method) is { } rows ? UnreadLibrary.OfCalls(_decompiler.TypeSystem, _peFile, type, rows) : null;
 
     /// <summary>
     /// A type another assembly defines, as the decompiler's type system reads it from the
@@ -429,7 +472,7 @@ public sealed class AssemblyHost : IDisposable
     /// type system reads it from the assemblies the reference resolver found. The type is the
     /// first of <paramref name="typeNames"/> one of them defines, and <c>TypeFound</c> is false
     /// when none does; the stand-in core types the decompiler adds for a core library it did not
-    /// find have no members and do not count. The type's own field comes before one a base class
+    /// find have no members and do not count. The type's own field comes before one a base type
     /// of its assembly declares, which it hides, as in C#. Read without <c>_decompilerLock</c>,
     /// as <see cref="ReadExternalBases"/> is.
     /// </summary>
@@ -536,6 +579,36 @@ public sealed class AssemblyHost : IDisposable
         {
             return Write(_decompiler.Decompile(type.MetadataToken));
         }
+    }
+
+    /// <summary>
+    /// The C# of the code the decompiler writes apart from <paramref name="method"/>
+    /// (<see cref="CompilerGeneratedFilter.IsShownApart"/>), each part after a line naming it, as
+    /// the IL view of compare names the generated methods it compares with the method: F#'s
+    /// lambdas, closures, sequence, task and object expressions and inner functions, and the copy
+    /// of a method's code Burst keeps. Empty for other code, whose lambdas and state machines the
+    /// decompiler writes into the method. decompile shows it after the method, and compare's C#
+    /// view after each build's method. Thread-safe.
+    /// </summary>
+    /// <remarks>
+    /// The line naming a part keeps the line of the source F# names it after, as the function's
+    /// own C# does where it names the class: compare's C# view shows the code as the decompiler
+    /// writes it and sets no counter aside, while whether the method changed is read from its IL
+    /// with the counters set aside (<see cref="GeneratedNameNormalizer"/>). A part shown in the
+    /// method's place, <paramref name="shownInstead"/>, as compare shows the copy Burst keeps for a
+    /// method whose own code only calls Burst's wrapper, is not shown again.
+    /// </remarks>
+    public string CodeShownApart(IMethod method, IMethod shownInstead = null)
+    {
+        var text = new StringBuilder();
+        foreach (var part in MethodParts(method).Skip(1).Where(CompilerGeneratedFilter.IsShownApart))
+        {
+            if (shownInstead is not null && part.MetadataToken == shownInstead.MetadataToken)
+                continue;
+            text.Append("\n// Generated: ").Append(ReferenceFormatter.FormatMethodReference(part)).Append('\n')
+                .Append(DecompileMethod(part));
+        }
+        return text.ToString();
     }
 
     /// <summary>
@@ -1232,12 +1305,15 @@ public sealed class AssemblyHost : IDisposable
     /// <summary>
     /// The member whose decompiled code shows <paramref name="method"/>'s body: the method itself,
     /// or for code the compiler generated, the method or accessor of the type it was generated for
-    /// whose <see cref="MethodUnit"/> holds it. Units are computed once into
-    /// <paramref name="units"/>. Called under <c>_decompilerLock</c>.
+    /// whose <see cref="MethodUnit"/> holds it. Code F# generated apart from its function, which
+    /// the decompiler writes as a member of its own (<see cref="CompilerGeneratedFilter.IsShownApart"/>),
+    /// is that member. Units are computed once into <paramref name="units"/>. Called under
+    /// <c>_decompilerLock</c>.
     /// </summary>
     private IMethod MemberShowing(IMethod method, Dictionary<EntityHandle, HashSet<EntityHandle>> units)
     {
-        if (!CompilerGeneratedFilter.IsCompilerGenerated(method) || method.DeclaringTypeDefinition is not { } declaring)
+        if (!CompilerGeneratedFilter.IsCompilerGenerated(method) || CompilerGeneratedFilter.IsShownApart(method)
+            || method.DeclaringTypeDefinition is not { } declaring)
             return method;
 
         foreach (var candidate in WrittenMembers(OwnerOf(declaring)))
@@ -1346,15 +1422,21 @@ public sealed class AssemblyHost : IDisposable
     /// incoming kind gives the same answer whatever produced it. A source method reported twice this way, once directly
     /// and once through its generated code, is one line in analyze's answer, which prints
     /// once what prints alike in the full form as well. Fields and types the compiler
-    /// generated pass through unchanged.
+    /// generated pass through unchanged. With <paramref name="shownApartAsIs"/>, code F#
+    /// generated apart from its function, which the decompiler writes as a member of its own
+    /// (<see cref="CompilerGeneratedFilter.IsShownApart"/>), passes through unchanged too, as the
+    /// answers that show code name it: call_sites finds a call in the decompiled code of the
+    /// member it names, which for such code is that member.
     /// </remarks>
-    public IReadOnlyList<ISymbol> AttributeToSource(IReadOnlyList<ISymbol> results)
+    public IReadOnlyList<ISymbol> AttributeToSource(IReadOnlyList<ISymbol> results, bool shownApartAsIs = false)
     {
         lock (_decompilerLock)
         {
             var writtenIn = new Dictionary<EntityHandle, Dictionary<EntityHandle, EntityHandle>>();
             return results
-                .Select(result => result is IMethod method ? SourceMemberOf(method, writtenIn) : result)
+                .Select(result => result is IMethod method && !(shownApartAsIs && CompilerGeneratedFilter.IsShownApart(method))
+                    ? SourceMemberOf(method, writtenIn)
+                    : result)
                 .ToList();
         }
     }
@@ -1383,10 +1465,10 @@ public sealed class AssemblyHost : IDisposable
         if (method.ParentModule is not MetadataModule module || module.MetadataFile != main.MetadataFile
             || method.MetadataToken.IsNil || method.MetadataToken.Kind != HandleKind.MethodDefinition
             || !CompilerGeneratedFilter.IsCompilerGenerated(method)
-            || main.GetDefinition((MethodDefinitionHandle)method.MetadataToken).DeclaringTypeDefinition is not { } declaringType)
+            || main.GetDefinition((MethodDefinitionHandle)method.MetadataToken) is not { DeclaringTypeDefinition: not null } definition)
             return method;
 
-        var owner = OwnerOf(declaringType);
+        var owner = OwnerOfCode(definition);
         if (!writtenIn.TryGetValue(owner.MetadataToken, out var sources))
         {
             writtenIn[owner.MetadataToken] = sources = [];
@@ -1424,9 +1506,11 @@ public sealed class AssemblyHost : IDisposable
     /// method of the assembly where it is null (<see cref="ILens.BrokenBodies.Line"/>), or null
     /// where none of them breaks off. A method is named as the answers name the members they
     /// list: generated code under the member it was written in, and an accessor as its property
-    /// or event (<see cref="AttributeToSource"/>). Thread-safe.
+    /// or event (<see cref="AttributeToSource"/>); with <paramref name="shownApartAsIs"/>, as the
+    /// answers that show code name it, code F# generated apart from its function as the member
+    /// that holds it. Thread-safe.
     /// </summary>
-    public string NotCheckedBrokenBodies(IEnumerable<MethodDefinitionHandle> scope = null)
+    public string NotCheckedBrokenBodies(IEnumerable<MethodDefinitionHandle> scope = null, bool shownApartAsIs = false)
     {
         var broken = BodiesBreakingOff();
         if (broken.Count == 0)
@@ -1435,7 +1519,7 @@ public sealed class AssemblyHost : IDisposable
         if (found.Count == 0)
             return null;
         var module = (MetadataModule)TypeSystem.MainModule;
-        var members = AttributeToSource(found.Select(handle => (ISymbol)module.GetDefinition(handle)).ToList());
+        var members = AttributeToSource(found.Select(handle => (ISymbol)module.GetDefinition(handle)).ToList(), shownApartAsIs);
         var name = ReferenceFormatter.NamesFor(members);
         var named = members.GroupBy(name).OrderBy(member => member.Key, StringComparer.Ordinal).ToList();
         return ILens.BrokenBodies.Line(named.Select(member => member.Key).ToList(),
@@ -1548,15 +1632,17 @@ public sealed class AssemblyHost : IDisposable
     /// is the exception: it holds the lambdas of every method of its type that capture nothing, so
     /// only the ones referenced join. Burst's wrapper class and delegate are walked through, which
     /// is how the copy is reached, but left out: Burst writes them from the method's signature, so
-    /// they differ only where the signature does, or where Burst itself changed.
+    /// they differ only where the signature does, or where Burst itself changed. A method of the
+    /// wrapper asked about is its own first part.
     /// </remarks>
     public IReadOnlyList<IMethod> MethodUnit(IMethod method) => GeneratedFor(method, writtenOnly: false);
 
     /// <summary>
     /// The methods that hold the code someone wrote in <paramref name="method"/>, which
     /// <c>analyze</c> reports as one member: <paramref name="method"/> first, then its local
-    /// functions and lambdas and theirs, and of an iterator's or async method's class the
-    /// methods that hold the method's body. Thread-safe.
+    /// functions and lambdas and theirs, of an iterator's or async method's class the
+    /// methods that hold the method's body, and for a method Burst compiles, the copy of its code
+    /// Burst keeps, <c>X$BurstManaged</c>. Thread-safe.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -1567,7 +1653,9 @@ public sealed class AssemblyHost : IDisposable
     /// then without its accessors and without the methods the compiler marks
     /// <c>DebuggerHidden</c>: its <c>Reset</c> throws <c>NotSupportedException</c>, which no
     /// iterator anyone wrote uses. A closure class brings in the lambdas referenced and not
-    /// its constructor, and Burst's copy of a method stays a member of its own.
+    /// its constructor. Burst's wrapper is read on the way to the copy and makes no part, while a
+    /// method of the wrapper asked about is its own first part and reaches no copy, since the copy
+    /// holds the code of the method Burst compiles, which the wrapper only calls.
     /// </para>
     /// <para>
     /// These are the rules of ILSpy's <c>CSharpDecompiler.GetCodeMappingInfo</c>, which ILens
@@ -1628,7 +1716,13 @@ public sealed class AssemblyHost : IDisposable
             return [];
 
         lock (_decompilerLock)
-            return MethodUseScanner.Scan(_decompiler.TypeSystem.MainModule, BodiesReadForUses(method));
+        {
+            // A lambda asked about by its own name was written in an accessor, whose property's
+            // backing field it reads as the accessor does.
+            var owner = SourceMethodOf(method, []).AccessorOwner;
+            return MethodUseScanner.Scan(_decompiler.TypeSystem.MainModule, BodiesReadForUses(method), _calls,
+                owner?.MetadataToken ?? default);
+        }
     }
 
     /// <summary>
@@ -1672,14 +1766,26 @@ public sealed class AssemblyHost : IDisposable
             var queued = new HashSet<MethodDefinitionHandle>();
             var visitedTypes = new HashSet<TypeDefinitionHandle>();
             var queue = new Queue<MethodDefinitionHandle>();
-            Enqueue((MethodDefinitionHandle)method.MetadataToken);
+            var asked = (MethodDefinitionHandle)method.MetadataToken;
+            Enqueue(asked);
+            // The body being read, which F#'s code joins where it is the code's origin.
+            var reading = default(MethodDefinitionHandle);
+            // Methods of F#'s classes that MethodParts reads for the F# code they reach and makes no
+            // parts (see VisitFSharp).
+            var readOnly = new HashSet<MethodDefinitionHandle>();
 
             while (queue.Count > 0)
             {
                 var handle = queue.Dequeue();
-                var part = module.GetDefinition(handle);
-                if (part.DeclaringTypeDefinition is not { } partType || !CompilerGeneratedFilter.IsBurstWrapper(partType))
-                    unit.Add(part);
+                reading = handle;
+                if (!readOnly.Contains(handle))
+                {
+                    // A method of Burst's wrapper is read on the way to the copy and makes no part,
+                    // unless it is the method asked about, which is always the first part.
+                    var part = module.GetDefinition(handle);
+                    if (handle == asked || part.DeclaringTypeDefinition is not { } partType || !CompilerGeneratedFilter.IsBurstWrapper(partType))
+                        unit.Add(part);
+                }
 
                 var definition = metadata.GetMethodDefinition(handle);
                 if (definition.RelativeVirtualAddress == 0)
@@ -1753,24 +1859,100 @@ public sealed class AssemblyHost : IDisposable
                 {
                     case ILOpCode.Call or ILOpCode.Callvirt:
                         var called = MethodOf(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32()));
-                        if (!called.IsNil && IsLocalFunction(called))
+                        if (called.IsNil)
+                            break;
+                        if (IsFSharpLiftedFunction(called))
+                            VisitFSharp(called);
+                        else if (IsLocalFunction(called) || IsBurstStep(called, readIn))
                             Enqueue(called);
                         break;
                     case ILOpCode.Ldftn:
+                        // An address of F#'s code joins as a call to it does, where the body being
+                        // read is its origin.
                         var taken = MethodOf(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32()));
-                        if (!taken.IsNil && IsGenerated(taken))
+                        if (taken.IsNil)
+                            break;
+                        var takenIn = metadata.GetMethodDefinition(taken).GetDeclaringType();
+                        if (IsFSharpLiftedFunction(taken))
+                            VisitFSharp(taken);
+                        else if (IsFSharpClass(takenIn))
+                            VisitFSharp(takenIn);
+                        else if (IsGenerated(taken))
                             Enqueue(taken);
                         break;
                     case ILOpCode.Newobj or ILOpCode.Stfld:
                         var token = MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32());
                         var constructor = MethodOf(token);
-                        VisitStateMachine(
-                            constructor.IsNil ? FieldOwner(token) : metadata.GetMethodDefinition(constructor).GetDeclaringType(),
-                            readIn);
+                        var created = constructor.IsNil ? FieldOwner(token) : metadata.GetMethodDefinition(constructor).GetDeclaringType();
+                        if (IsFSharpClass(created))
+                            VisitFSharp(created);
+                        else
+                            VisitStateMachine(created, readIn);
+                        break;
+                    case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld:
+                        var touched = FieldOwner(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32()));
+                        if (IsFSharpClass(touched))
+                            VisitFSharp(touched);
+                        break;
+                    case ILOpCode.Initobj:
+                        var initialized = TypeOf(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32()));
+                        if (IsFSharpClass(initialized))
+                            VisitFSharp(initialized);
                         break;
                     default:
                         reader.SkipOperand(opCode);
                         break;
+                }
+            }
+
+            // Burst's way from a method it compiles to the copy of its code: the method calls its
+            // wrapper's Invoke, of a class nested in the method's type, which calls the copy, a method
+            // of that type. The wrapper is read and makes no part (see the queue above), the copy is a
+            // part. Read from the rows, and a name only where the nesting fits. A walk that starts in
+            // the wrapper, asked about one of its methods, takes no step to the copy: the copy holds
+            // the code of the method Burst compiles, which the wrapper only calls.
+            bool IsBurstStep(MethodDefinitionHandle called, TypeDefinitionHandle readIn)
+            {
+                var calledIn = metadata.GetMethodDefinition(called).GetDeclaringType();
+                if (metadata.GetTypeDefinition(calledIn).GetDeclaringType() == readIn)
+                    return CompilerGeneratedFilter.IsBurstWrapper(metadata, calledIn);
+                return reading != asked
+                    && metadata.GetTypeDefinition(readIn).GetDeclaringType() == calledIn
+                    && CompilerGeneratedFilter.IsBurstWrapper(metadata, readIn)
+                    && CompilerGeneratedFilter.IsBurstManagedCopy(metadata, called);
+            }
+
+            // Read from the type's row, so that a walk over C# or Visual Basic code builds no type
+            // for the test.
+            bool IsFSharpClass(TypeDefinitionHandle type) =>
+                !type.IsNil && CompilerGeneratedFilter.IsFSharpClass(metadata, type);
+
+            // A class F# generates, or a function it lifted out of another, joins where the body
+            // being read is its origin (FSharpOrigins), wherever F# nests it: of a class, the
+            // methods that hold written code, or in MethodUnit all of them. Code that reaches it
+            // without creating it, as a method of the class itself, does not join it again.
+            // MethodParts reads a class's other methods too, its constructors and the plumbing F#
+            // marks [CompilerGenerated], for the F# code they reach, which FSharpOrigins counts
+            // them for, and makes them no parts: the Specialize<a> of a generic inner function's
+            // class creates the class whose Invoke holds the function's code.
+            void VisitFSharp(EntityHandle code)
+            {
+                if (!FSharpOrigins().TryGetValue(code, out var origin) || origin != reading)
+                    return;
+                if (code.Kind == HandleKind.MethodDefinition)
+                {
+                    Enqueue((MethodDefinitionHandle)code);
+                    return;
+                }
+                var type = (TypeDefinitionHandle)code;
+                if (!visitedTypes.Add(type))
+                    return;
+                foreach (var nestedMethod in metadata.GetTypeDefinition(type).GetMethods())
+                {
+                    if (writtenOnly && !queued.Contains(nestedMethod)
+                        && !CompilerGeneratedFilter.IsShownApart(module.GetDefinition(nestedMethod)))
+                        readOnly.Add(nestedMethod);
+                    Enqueue(nestedMethod);
                 }
             }
 
@@ -1828,20 +2010,32 @@ public sealed class AssemblyHost : IDisposable
                 var handle = MethodOf(token);
                 if (handle.IsNil)
                     return;
+                var declaring = metadata.GetMethodDefinition(handle).GetDeclaringType();
+                var liftedFunction = IsFSharpLiftedFunction(handle);
+                if (liftedFunction || IsFSharpClass(declaring))
+                {
+                    VisitFSharp(liftedFunction ? handle : declaring);
+                    return;
+                }
                 if (!_joinsUnit.TryGetValue(handle, out var joins))
                 {
                     var target = module.GetDefinition(handle);
-                    _joinsUnit[handle] = joins = CompilerGeneratedFilter.IsCompilerGenerated(target)
-                        || CompilerGeneratedFilter.IsBurstManagedCopy(target);
+                    _joinsUnit[handle] = joins = CompilerGeneratedFilter.IsCompilerGenerated(target);
                 }
                 if (joins)
                     Enqueue(handle);
                 VisitType(metadata.GetMethodDefinition(handle).GetDeclaringType());
             }
 
-            // A generated class nested in the method's own type joins with all its methods.
+            // A generated class nested in the method's own type joins with all its methods, and a
+            // class F# generates where the body being read creates it.
             void VisitType(TypeDefinitionHandle handle)
             {
+                if (IsFSharpClass(handle))
+                {
+                    VisitFSharp(handle);
+                    return;
+                }
                 if (handle.IsNil || !visitedTypes.Add(handle))
                     return;
                 if (!_classOwners.TryGetValue(handle, out var classOwner))
@@ -1894,7 +2088,7 @@ public sealed class AssemblyHost : IDisposable
         if (type.IsNil)
             return default;
         var name = metadata.GetString(reference.Name);
-        if (!name.StartsWith('<')
+        if (!name.StartsWith('<') && !name.Contains('@')
             && !CompilerGeneratedFilter.IsCompilerGenerated(((MetadataModule)TypeSystem.MainModule).GetDefinition(type)))
             return default;
         foreach (var candidate in metadata.GetTypeDefinition(type).GetMethods())
@@ -2188,14 +2382,254 @@ public sealed class AssemblyHost : IDisposable
 
     /// <summary>
     /// The type whose code <paramref name="type"/> was generated for: the type itself unless the
-    /// compiler generated it, and otherwise the nearest type around it that it did not generate.
+    /// compiler generated it, otherwise the nearest type around it that it did not generate, and
+    /// for a class F# generates, the owner of the code that creates it (<see cref="FSharpOrigins"/>).
+    /// Called under <c>_decompilerLock</c>.
     /// </summary>
-    private static ITypeDefinition OwnerOf(ITypeDefinition type)
+    private ITypeDefinition OwnerOf(ITypeDefinition type) => OwnerOf(type, steps: 0);
+
+    private ITypeDefinition OwnerOf(ITypeDefinition type, int steps)
     {
         var owner = type;
         while (owner.DeclaringTypeDefinition is { } outer && CompilerGeneratedFilter.IsCompilerGenerated(owner))
+        {
+            if (CompilerGeneratedFilter.IsFSharpClass(owner) && OriginOf(owner, steps) is { } origin)
+                return OwnerOfCode(origin, steps + 1);
             owner = outer;
+        }
         return owner;
+    }
+
+    /// <summary>
+    /// The type whose code the code of <paramref name="method"/> belongs to: the owner of its
+    /// type, and for a function F# lifted out of another, the owner of the code that calls it.
+    /// Called under <c>_decompilerLock</c>.
+    /// </summary>
+    private ITypeDefinition OwnerOfCode(IMethod method, int steps = 0) =>
+        CompilerGeneratedFilter.IsFSharpLiftedFunction(method) && OriginOf(method, steps) is { } origin
+            ? OwnerOfCode(origin, steps + 1)
+            : OwnerOf(method.DeclaringTypeDefinition, steps);
+
+    // How many origins a walk follows at most, against code that creates or calls itself.
+    private const int MostOrigins = 64;
+
+    /// <summary>
+    /// The method whose code creates <paramref name="code"/>, a class F# generates, or calls it, a
+    /// function F# lifted out of another (<see cref="FSharpOrigins"/>); null for any other entity
+    /// and past <see cref="MostOrigins"/> steps. Called under <c>_decompilerLock</c>.
+    /// </summary>
+    private IMethod OriginOf(IEntity code, int steps)
+    {
+        var main = (MetadataModule)TypeSystem.MainModule;
+        return steps < MostOrigins && code.ParentModule is MetadataModule module && module.MetadataFile == main.MetadataFile
+            && FSharpOrigins().TryGetValue(code.MetadataToken, out var origin)
+                ? main.GetDefinition(origin)
+                : null;
+    }
+
+    /// <summary>
+    /// For each class F# generates and each function it lifted out of another, the method whose
+    /// code creates the class or calls the function, through which written code reaches it; one
+    /// that no other code reaches has none. Called under <c>_decompilerLock</c>.
+    /// </summary>
+    /// <remarks>
+    /// F# nests the class of a lambda, a closure, a sequence, task or object expression in a
+    /// module, in a class or in the startup class of a file, which need not be the type of the
+    /// function it was written in: a lambda in a method of a class nested in a module gets a class
+    /// nested in the module, and FSharp.Build 10.0.404's <c>FSharp.Build.Fsc.splitAndWsTrim</c>
+    /// one nested in <c>&lt;StartupCode$FSharp-Build&gt;.$Fsc</c>. The code that creates the class
+    /// tells the function: <c>newobj</c> of its constructor, a load or store of one of its fields,
+    /// as of its cached instance <c>@_instance</c> or of a task's state machine on the stack,
+    /// <c>initobj</c> of it, or <c>ldftn</c> of one of its methods, as for a delegate made of a
+    /// lambda that captures nothing, whose static <c>Invoke</c> FSharp.Core 10.0.404's
+    /// <c>ResumableCode.Yield</c> takes the address of without creating the class. Code of the
+    /// class itself, as a sequence's <c>GetFreshEnumerator</c>, which makes a fresh copy, does
+    /// not count. An assembly without such a class or function is not read.
+    /// <para>
+    /// Written code, a method that is neither a lifted function nor in an F# class, comes first:
+    /// the first written method in the method table that reaches a class or function is its
+    /// origin. From what written code reaches, F#'s code is followed breadth first, each class or
+    /// function the origin of what it reaches, so that every origin leads back to the function
+    /// the code was written in. Taking the first caller in the table instead fails for two inner
+    /// functions written in a lambda that call each other: F# writes the functions it lifts out
+    /// at the end of a module's methods and a lambda's class after them, so each function is the
+    /// other's first caller. Code that no written code reaches keeps the first method in the
+    /// table that reaches it.
+    /// </para>
+    /// <para>
+    /// The pass reads the classes from their rows and resolves only the calls whose names hold
+    /// '@', as every lifted function's does, so that it builds no type it does not need: on
+    /// FSharp.Compiler.Service 10.0.404 it adds 3.8 MB to the host and takes 98 ms, where building
+    /// every type and resolving every call added 25.4 MB and took 177 ms.
+    /// </para>
+    /// </remarks>
+    private Dictionary<EntityHandle, MethodDefinitionHandle> FSharpOrigins()
+    {
+        if (_fsharpOrigins is not null)
+            return _fsharpOrigins;
+
+        var metadata = _peFile.Metadata;
+        var classes = metadata.TypeDefinitions
+            .Where(handle => CompilerGeneratedFilter.IsFSharpClass(metadata, handle))
+            .ToHashSet();
+        var lifted = metadata.MethodDefinitions.Where(IsFSharpLiftedFunction).ToHashSet();
+        var origins = new Dictionary<EntityHandle, MethodDefinitionHandle>();
+        if (classes.Count == 0 && lifted.Count == 0)
+            return _fsharpOrigins = origins;
+
+        // What each method of F#'s code reaches, in the order of the method table, and the
+        // classes and functions to follow it from, which written code reached first.
+        var generated = new List<(MethodDefinitionHandle Method, List<EntityHandle> Reached)>();
+        var reachedBy = new Dictionary<MethodDefinitionHandle, List<EntityHandle>>();
+        var followed = new Queue<EntityHandle>();
+        foreach (var handle in metadata.MethodDefinitions)
+        {
+            var definition = metadata.GetMethodDefinition(handle);
+            if (definition.RelativeVirtualAddress == 0)
+                continue;
+            var readIn = definition.GetDeclaringType();
+            var reached = new List<EntityHandle>();
+            try
+            {
+                var reader = _peFile.GetMethodBody(definition.RelativeVirtualAddress).GetILReader();
+                while (reader.RemainingBytes > 0)
+                {
+                    var opCode = reader.DecodeOpCode();
+                    switch (opCode)
+                    {
+                        case ILOpCode.Newobj:
+                            Created(MethodOwner(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32())));
+                            break;
+                        case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Ldftn:
+                            var named = MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32());
+                            var called = LiftedCandidate(named);
+                            if (!called.IsNil && called != handle && lifted.Contains(called))
+                                reached.Add(called);
+                            else if (opCode == ILOpCode.Ldftn)
+                                Created(MethodOwner(named));
+                            break;
+                        case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld
+                            or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld:
+                            Created(FieldOwner(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32())));
+                            break;
+                        case ILOpCode.Initobj:
+                            Created(TypeOf(MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32())));
+                            break;
+                        default:
+                            reader.SkipOperand(opCode);
+                            break;
+                    }
+                }
+            }
+            catch (BadImageFormatException)
+            {
+                // What the body names up to the point where it breaks off counts.
+            }
+            if (reached.Count == 0)
+                continue;
+            if (lifted.Contains(handle) || InClass(readIn))
+            {
+                generated.Add((handle, reached));
+                reachedBy[handle] = reached;
+                continue;
+            }
+            foreach (var code in reached)
+            {
+                if (origins.TryAdd(code, handle))
+                    followed.Enqueue(code);
+            }
+
+            void Created(TypeDefinitionHandle type)
+            {
+                if (!type.IsNil && classes.Contains(type) && !LiesIn(readIn, type))
+                    reached.Add(type);
+            }
+        }
+        while (followed.Count > 0)
+        {
+            var code = followed.Dequeue();
+            foreach (var method in MethodsOf(code))
+            {
+                if (!reachedBy.TryGetValue(method, out var reached))
+                    continue;
+                foreach (var next in reached)
+                {
+                    if (origins.TryAdd(next, method))
+                        followed.Enqueue(next);
+                }
+            }
+        }
+        foreach (var (method, reached) in generated)
+        {
+            foreach (var code in reached)
+                origins.TryAdd(code, method);
+        }
+        return _fsharpOrigins = origins;
+
+        // Is the type, or a type around it, a class F# generates?
+        bool InClass(TypeDefinitionHandle type)
+        {
+            for (; !type.IsNil; type = metadata.GetTypeDefinition(type).GetDeclaringType())
+            {
+                if (classes.Contains(type))
+                    return true;
+            }
+            return false;
+        }
+
+        // The methods that hold the code of a class or of a lifted function.
+        IEnumerable<MethodDefinitionHandle> MethodsOf(EntityHandle code) => code.Kind == HandleKind.MethodDefinition
+            ? [(MethodDefinitionHandle)code]
+            : metadata.GetTypeDefinition((TypeDefinitionHandle)code).GetMethods();
+
+        // The method a call names where it can be a lifted function. A reference whose name
+        // holds no '@' is not resolved, since resolving it can build its type.
+        MethodDefinitionHandle LiftedCandidate(EntityHandle token) => token.Kind switch
+        {
+            HandleKind.MethodDefinition => (MethodDefinitionHandle)token,
+            HandleKind.MethodSpecification =>
+                LiftedCandidate(metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method),
+            HandleKind.MemberReference
+                when CompilerGeneratedFilter.NameHoldsAt(metadata, metadata.GetMemberReference((MemberReferenceHandle)token).Name)
+                => MethodOf(token),
+            _ => default,
+        };
+
+        bool LiesIn(TypeDefinitionHandle type, TypeDefinitionHandle container)
+        {
+            for (; !type.IsNil; type = metadata.GetTypeDefinition(type).GetDeclaringType())
+            {
+                if (type == container)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Is the method a function F# lifted out of another
+    /// (<see cref="CompilerGeneratedFilter.IsFSharpLiftedFunction(IMethod)"/>)? One whose name
+    /// holds no '@' is none, which its row tells without building the method, so a walk over C#
+    /// or Visual Basic code builds nothing for the test. Called under <c>_decompilerLock</c>.
+    /// </summary>
+    private bool IsFSharpLiftedFunction(MethodDefinitionHandle handle) =>
+        CompilerGeneratedFilter.NameHoldsAt(_peFile.Metadata, _peFile.Metadata.GetMethodDefinition(handle).Name)
+        && CompilerGeneratedFilter.IsFSharpLiftedFunction(((MetadataModule)TypeSystem.MainModule).GetDefinition(handle));
+
+    /// <summary>
+    /// The type that declares the method a token names, when this module defines it: for a
+    /// method of an instantiation, the generic type. Called under <c>_decompilerLock</c>.
+    /// </summary>
+    private TypeDefinitionHandle MethodOwner(EntityHandle token)
+    {
+        var metadata = _peFile.Metadata;
+        return token.Kind switch
+        {
+            HandleKind.MethodDefinition => metadata.GetMethodDefinition((MethodDefinitionHandle)token).GetDeclaringType(),
+            HandleKind.MethodSpecification => MethodOwner(metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method),
+            HandleKind.MemberReference => TypeOf(metadata.GetMemberReference((MemberReferenceHandle)token).Parent),
+            _ => default,
+        };
     }
 
     /// <summary>
@@ -2401,8 +2835,17 @@ public sealed class AssemblyHost : IDisposable
     {
         lock (_decompilerLock)
         {
-            return TypeUsageScanner.UsersOf(_peFile, (MetadataModule)TypeSystem.MainModule, type, BodiesShowing);
+            return TypeUsageScanner.UsersOf(_peFile, (MetadataModule)TypeSystem.MainModule, type, BodiesShowing, Around);
         }
+
+        // The type around an entity on the way out from a user: the type that declares it, and
+        // for F#'s code the type whose code creates or calls it.
+        ITypeDefinition Around(IEntity entity) => entity switch
+        {
+            IMethod method when CompilerGeneratedFilter.IsFSharpLiftedFunction(method) => OwnerOfCode(method),
+            ITypeDefinition nested when CompilerGeneratedFilter.IsFSharpClass(nested) => OwnerOf(nested),
+            _ => entity.DeclaringTypeDefinition,
+        };
     }
 
     /// <summary>
@@ -2516,7 +2959,8 @@ public sealed class AssemblyHost : IDisposable
         lock (_decompilerLock)
         {
             return question(new TypeUsageScanner(
-                _peFile, (MetadataModule)TypeSystem.MainModule, type, _decompiler.TypeSystem.MainModule, BodiesShowing));
+                _peFile, (MetadataModule)TypeSystem.MainModule, type, _decompiler.TypeSystem.MainModule, BodiesShowing,
+                _calls));
         }
     }
 

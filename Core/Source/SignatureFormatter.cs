@@ -20,7 +20,8 @@ public static class SignatureFormatter
     /// <summary>
     /// <see cref="FormatMember(IMember)"/>, with <paramref name="full"/> every type in the line
     /// written in full (see <see cref="ReferenceFormatter.FormatTypeRef(IType, bool)"/>), for a
-    /// line that would otherwise read alike another member's.
+    /// line that would otherwise read alike another member's or let one short name stand for two
+    /// classes (<see cref="ReferenceFormatter.Distinguishing{T}"/>).
     /// </summary>
     public static string FormatMember(IMember member, bool full) => FormatMember(member, full, defaults: true);
 
@@ -41,6 +42,27 @@ public static class SignatureFormatter
     /// </summary>
     public static string FormatDeclaration(IMember member) =>
         member is IField field ? FormatFieldDeclaration(field, full: true) : FormatMember(member, full: true, defaults: false);
+
+    /// <summary>
+    /// What the test for a short name that stands for two types reads of
+    /// <paramref name="member"/>'s declaration (<see cref="ReferenceFormatter.LineNames"/>), in
+    /// list_members as in compare: read with the declarations of its name; the declaration in full
+    /// without a constant's value or the parameters' defaults, which name the parameter's own enum
+    /// or, for a special value such as <c>Math.PI</c>, a class of the core library, and without the
+    /// member's own name, which a line writes as it is in either form
+    /// (<see cref="ReferenceFormatter.WithoutName"/>); and its class in full, under which both list
+    /// the declaration.
+    /// </summary>
+    public static ReferenceFormatter.LineNames DeclarationNames(IMember member) =>
+        DeclarationNames(member, FormatDeclaration(member));
+
+    /// <summary>
+    /// <see cref="DeclarationNames(IMember)"/> for a member whose <paramref name="declaration"/>,
+    /// as <see cref="FormatDeclaration"/> writes it, is at hand.
+    /// </summary>
+    public static ReferenceFormatter.LineNames DeclarationNames(IMember member, string declaration) =>
+        new(member.Name, ReferenceFormatter.WithoutName(declaration, member.Name),
+            ReferenceFormatter.FormatTypeName(member.DeclaringType, full: true));
 
     /// <summary>
     /// Render a parameter as <c>[modifier ]Type name[ = default]</c>: <c>ref</c>, <c>out</c>,
@@ -69,9 +91,11 @@ public static class SignatureFormatter
     /// Render a constant whose value differs between two builds as its declaration in A with
     /// both values, <c>public const int Limit = 5 → 6</c>, each written as its build declares it
     /// (<see cref="ConstantFormatter.ValueOf"/>). A null value is written, which the declaration
-    /// alone leaves out. With <paramref name="full"/> its type is written in full, for a line among
-    /// others of its name that name another type of the same name, which only metadata no C# or VB
-    /// compiler writes has, since a constant shares its name with no other member.
+    /// alone leaves out. With <paramref name="full"/> its type is written in full: for a line whose
+    /// type shares its short name with the constant's class, and for a line among others of its
+    /// name that name another type of the same name, which only metadata no C# or VB compiler
+    /// writes has, since a constant shares its name with no other member
+    /// (<see cref="DeclarationNames(IMember)"/>).
     /// </summary>
     public static string FormatConstantChange(IField field, IField inB, bool full = false) =>
         $"{FormatFieldDeclaration(field, full)} = {ConstantFormatter.ValueOf(field, full)} → {ConstantFormatter.ValueOf(inB, full)}";

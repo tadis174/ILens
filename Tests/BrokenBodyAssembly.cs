@@ -96,9 +96,9 @@ internal static class BrokenBodyAssembly
 
     /// <summary>
     /// Copy <paramref name="source"/> to a new file in the test output, beside the assemblies it
-    /// references, with the code of the method <paramref name="methodName"/> of the top-level
-    /// type <paramref name="typeName"/> breaking off as <see cref="Write"/> breaks it off, and
-    /// return the copy's path.
+    /// references, with the code of the method <paramref name="methodName"/> of the type
+    /// <paramref name="typeName"/>, a nested one written Outer+Inner, breaking off as
+    /// <see cref="Write"/> breaks it off, and return the copy's path.
     /// </summary>
     public static string CutCopy(string source, string typeName, string methodName)
     {
@@ -142,7 +142,9 @@ internal static class BrokenBodyAssembly
     }
 
     private static string FullName(MetadataReader metadata, TypeDefinition type) =>
-        $"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}";
+        type.GetDeclaringType().IsNil
+            ? $"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}"
+            : $"{FullName(metadata, metadata.GetTypeDefinition(type.GetDeclaringType()))}+{metadata.GetString(type.Name)}";
 
     private static MethodBuilder Returning(TypeBuilder type, string name, MethodAttributes attributes)
     {

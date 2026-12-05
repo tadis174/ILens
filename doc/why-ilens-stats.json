@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "measuredAtUtc": "2026-11-08",
+  "measuredAtUtc": "2026-12-05",
   "charsPerToken": 4,
-  "ilensVersion": "12",
+  "ilensVersion": "14",
   "target": {
     "assembly": "ICSharpCode.Decompiler.dll",
     "version": "11.2.0.10050",
     "fileSizeBytes": 3148288,
     "publicTypeCount": 749
   },
-  "ilspycmdVersion": "9.1.0.7988",
+  "ilspycmdVersion": "11.2.0.10050",
   "baseline": {
     "label": "full ilspycmd dump",
-    "chars": 4960212,
-    "tokensEstimated": 1240053
+    "chars": 4948582,
+    "tokensEstimated": 1237146
   },
   "rows": [
     {

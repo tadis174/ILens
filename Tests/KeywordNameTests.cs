@@ -195,7 +195,8 @@ public sealed class KeywordNameTests : IClassFixture<ILensServerFixture>
     }
 
     // An '@' before a word that is no keyword stays part of the name: F# begins the name of a
-    // closure's instance field with it, which C# cannot declare.
+    // closure's instance field with it, which C# cannot declare. A name with '@' counts as
+    // generated, so the field is listed with what the compiler generated.
     [Fact]
     public async Task AnAtBeforeAWordThatIsNoKeyword_StaysPartOfTheName()
     {
@@ -205,7 +206,12 @@ public sealed class KeywordNameTests : IClassFixture<ILensServerFixture>
             Assert.Equal(
                 "3 members of public class Verbatim.Closure:\n1 method:\n  public Closure()\n" +
                 "2 fields:\n  public static int @_instance\n  public int Count",
-                await CallToolText("list_members", new() { ["assembly"] = path, ["type_name"] = "Verbatim.Closure" }));
+                await CallToolText("list_members", new()
+                {
+                    ["assembly"] = path,
+                    ["type_name"] = "Verbatim.Closure",
+                    ["include_compiler_generated"] = true,
+                }));
 
             string decompiled = await CallToolText("decompile", new()
             {

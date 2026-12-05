@@ -173,6 +173,29 @@ public sealed class InheritedMemberTests
             error);
     }
 
+    // Where Widget is not read, it may override ToString, so System.Object's method is not taken
+    // past it; where it is read, it declares none, and the name means System.Object's.
+    [Fact]
+    public async Task NamingAMemberOfSystemObjectBeyondABaseItCannotLoad_SaysWhereTheSearchStopped()
+    {
+        var arguments = new Dictionary<string, object?>
+        {
+            ["assembly"] = _userPath,
+            ["type_name"] = "ExternalUser.DerivedWidget",
+            ["member_name"] = "ToString",
+        };
+
+        Assert.Equal(
+            "Error: ArgumentException: Member 'ToString' not found on ExternalUser.DerivedWidget, the base types " +
+            "ILens could load, or as an extension method; ExternalLib.Widget and its base types were not " +
+            $"searched, since ILens could not load {LibraryOrigin}.",
+            await CallToolError(_shared.Client, "decompile", arguments));
+        Assert.StartsWith(
+            "Error: ArgumentException: ExternalUser.DerivedWidget inherits System.Object.ToString() from a base class " +
+            "this assembly does not define; System.Object comes from ",
+            await CallToolError(_references.Client, "decompile", arguments));
+    }
+
     [Fact]
     public async Task NamingAMemberNoBaseDeclares_SaysEveryBaseWasSearched()
     {

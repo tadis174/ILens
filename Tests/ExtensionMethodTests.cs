@@ -423,7 +423,7 @@ public sealed class ExtensionMethodTests : IClassFixture<ILensServerFixture>, IC
     public async Task Analyze_UsedBy_ANameAMemberAndSeveralExtensionMethodsShare_MeansTheMember()
     {
         Assert.Equal(
-            $"No users of {Constraints}.Crate.Label [declared] (via get_Label, set_Label)",
+            $"No users of {Constraints}.Crate.Label [declared] (via get_Label, set_Label, the backing field)",
             await CallToolText("analyze", new()
             {
                 ["assembly"] = _callShapesPath,

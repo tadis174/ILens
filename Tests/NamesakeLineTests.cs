@@ -66,7 +66,9 @@ public sealed class NamesakeLineTests : IClassFixture<ILensServerFixture>
     // full although the classes stayed. Keep's line names one Badge and stays short, and so do the
     // lines of Hold, whose other Badge only an overload the list does not name holds, and Painted's,
     // whose type Color shares its short name only with the member's own name, which the line writes
-    // after its interface in either form.
+    // after its interface in either form. A line is read with its member's class as well, under
+    // which the list stands: Alpha's Badge's Merge, which takes Beta's Badge, is written in full, and
+    // Twin, which takes its own class, stays short.
     [Theory]
     [InlineData("Conditions", new[]
     {
@@ -97,6 +99,11 @@ public sealed class NamesakeLineTests : IClassFixture<ILensServerFixture>
         $"- public void Fit<T>({Alpha}.Badge badge) where T : {Beta}.Badge",
     })]
     [InlineData("Painted", new[] { $"~ private Color {Namesakes}.IPainted.Color {{ get; }} [{Namesakes}.IPainted.get_Color]" })]
+    [InlineData("Alpha.Badge", new[]
+    {
+        $"~ public void Merge({Beta}.Badge other) → internal void Merge({Beta}.Badge other)",
+        "~ public void Twin(Badge other) → internal void Twin(Badge other)",
+    })]
     public async Task Compare_MemberChanges_WriteALineInFull_WhereANameStandsForTwoClasses(string typeName, string[] lines)
     {
         string text = await CallToolText("compare", TypeArguments(typeName));

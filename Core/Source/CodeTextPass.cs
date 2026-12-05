@@ -28,7 +28,10 @@ namespace ILens;
 /// C# 14 extension block owns its lines through the method the compiler made of it, which is
 /// what every other answer names: an accessor's lines belong to its accessor's method, a
 /// property's other lines to its getter's, or its setter's where it has no getter, and the
-/// block's own lines, its header and its braces, to the class.
+/// block's own lines, its header and its braces, to the class. A class F# generates that the
+/// decompiler leaves out of the type's code without folding it into a method, as a task
+/// expression's state machine, is decompiled on its own and written after the type's text, since
+/// no other text holds its code.
 ///
 /// Several decompilers run side by side over one type system, as ILSpy's own project export
 /// does. On a game assembly of 16 MB, four threads took 44 s against 90 s for one, eight gained
@@ -160,7 +163,10 @@ public static class CodeTextPass
                 var definition = typeSystem.MainModule.GetDefinition(type);
                 try
                 {
-                    if (texts.Keep(type, Pack(AssemblyHost.DecompileTopLevelType(decompiler, definition).Tree, settings)))
+                    var trees = new List<SyntaxTree> { AssemblyHost.DecompileTopLevelType(decompiler, definition).Tree };
+                    foreach (var hidden in HiddenFSharpClasses(definition, ((MetadataModule)typeSystem.MainModule).MetadataFile, settings))
+                        trees.Add(decompiler.Decompile(hidden.MetadataToken));
+                    if (texts.Keep(type, Pack(trees, settings)))
                     {
                         limit.TypeFinished();
                     }
@@ -186,21 +192,68 @@ public static class CodeTextPass
     }
 
     /// <summary>
-    /// A type's ranges and text as <see cref="Read"/> takes them: one row per range, an empty row,
-    /// then the text, compressed. The fastest level packs the 28 million characters of a large
-    /// assembly in a third of a second.
+    /// The classes F# generates within <paramref name="type"/> that the decompiler leaves out of
+    /// the type's code without folding them into a method, the type's own nested classes and
+    /// theirs.
     /// </summary>
-    private static byte[] Pack(SyntaxTree tree, DecompilerSettings settings)
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: MemberIsHidden hides a nested
+    /// type that it or the type around it marks [CompilerGenerated] and that implements
+    /// IAsyncStateMachine (AsyncAwaitDecompiler.IsCompilerGeneratedStateMachine), which a task
+    /// expression's state machine is, while the transform that writes an async method from such a
+    /// state machine does not read F#'s, so the function shows the state machine's setup and no
+    /// text its code. The case: SearchCode_FindsALineOfATaskExpression_UnderTheStateMachinesMethod
+    /// in FSharpCodeTests.
+    /// </remarks>
+    private static IEnumerable<ITypeDefinition> HiddenFSharpClasses(
+        ITypeDefinition type, ICSharpCode.Decompiler.Metadata.MetadataFile file, DecompilerSettings settings)
+    {
+        foreach (var nested in type.NestedTypes)
+        {
+            if (CompilerGeneratedFilter.IsFSharpClass(nested) && CSharpDecompiler.MemberIsHidden(file, nested.MetadataToken, settings))
+            {
+                yield return nested;
+                continue;
+            }
+            foreach (var inner in HiddenFSharpClasses(nested, file, settings))
+                yield return inner;
+        }
+    }
+
+    /// <summary>
+    /// A type's ranges and text as <see cref="Read"/> takes them: one row per range, an empty row,
+    /// then the text, compressed; the text of each tree after the first follows on a line of its
+    /// own, and its ranges count on from there. The fastest level packs the 28 million characters
+    /// of a large assembly in a third of a second.
+    /// </summary>
+    private static byte[] Pack(IReadOnlyList<SyntaxTree> trees, DecompilerSettings settings)
     {
         var text = AssemblyHost.CodeWriter();
-        tree.AcceptVisitor(new CSharpOutputVisitor(
-            TokenWriter.WrapInWriterThatSetsLocationsInAST(new TextWriterTokenWriter(text)),
-            settings.CSharpFormattingOptions));
+        var ranges = new List<LineRange>();
+        for (var i = 0; i < trees.Count; i++)
+        {
+            // A writer counts its lines from 1, so a later tree's lines follow the text before it.
+            var before = 0;
+            if (i > 0)
+            {
+                var written = text.GetStringBuilder();
+                if (written.Length > 0 && written[^1] != '\n')
+                    text.Write('\n');
+                foreach (var chunk in written.GetChunks())
+                    before += chunk.Span.Count('\n');
+            }
+            trees[i].AcceptVisitor(new CSharpOutputVisitor(
+                TokenWriter.WrapInWriterThatSetsLocationsInAST(new TextWriterTokenWriter(text)),
+                settings.CSharpFormattingOptions));
+            ranges.AddRange(before == 0
+                ? RangesOf(trees[i])
+                : RangesOf(trees[i]).Select(range => range with { First = range.First + before, Last = range.Last + before }));
+        }
 
         var packed = new MemoryStream();
         using (var writer = new StreamWriter(new BrotliStream(packed, CompressionLevel.Fastest), new UTF8Encoding(false)))
         {
-            foreach (var range in RangesOf(tree))
+            foreach (var range in ranges)
                 writer.Write(string.Create(CultureInfo.InvariantCulture,
                     $"{range.First}\t{range.Last}\t{MetadataTokens.GetRowNumber(range.Type)}\t{(range.Generated ? 1 : 0)}\t{range.Owner}\n"));
             writer.Write('\n');
@@ -252,8 +305,9 @@ public static class CodeTextPass
                 Own(declaration, type, CompilerGeneratedFilter.IsCompilerGenerated(type), ReferenceFormatter.FormatTypeName(type),
                     after: null);
         }
-        // A member is named in full where another member's name would read alike. A block's
-        // members come after its class's, and a property's accessors after the property.
+        // A member is named in full where another member's name would read alike, or where a
+        // short name in its line would stand for two classes. A block's members come after its
+        // class's, and a property's accessors after the property.
         var members = declarations.OfType<TypeDeclaration>()
             .SelectMany(declaration => declaration.Members)
             .Select(member => (Declaration: member, Symbol: member.GetSymbol() as IMember, After: (EntityDeclaration)null))
@@ -261,9 +315,12 @@ public static class CodeTextPass
             .Concat(declarations.OfType<ExtensionDeclaration>().SelectMany(BlockOwners))
             .ToList();
         var name = ReferenceFormatter.NamesFor(members.Select(member => member.Symbol));
+        // Code F# generated apart from the function it was written in, which the decompiler
+        // writes as a member of its own, is written code and searched without the switch.
         foreach (var (member, symbol, after) in members)
-            Own(member, symbol.DeclaringTypeDefinition, CompilerGeneratedFilter.IsCompilerGenerated(symbol), name(symbol),
-                after);
+            Own(member, symbol.DeclaringTypeDefinition,
+                CompilerGeneratedFilter.IsCompilerGenerated(symbol) && !CompilerGeneratedFilter.IsShownApart(symbol),
+                name(symbol), after);
 
         // Neighboring lines of one owner as one range. A type's own lines lie around its
         // members, so a type gives several.

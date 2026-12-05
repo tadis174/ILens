@@ -50,9 +50,10 @@ public static class FindMethodsTool
             host.Resolver.RequireNamespace(@namespace);
 
         // A generated type named here is listed whatever the switch says: it was asked for by
-        // name, and an empty answer would read as "it has no methods".
+        // name, and an empty answer would read as "it has no methods". The global type's methods
+        // are judged by their own names.
         var includeGenerated = include_compiler_generated
-            || (resolvedDeclaringType != null && CompilerGeneratedFilter.IsCompilerGenerated(resolvedDeclaringType));
+            || (resolvedDeclaringType != null && CompilerGeneratedFilter.IsGeneratedWhole(resolvedDeclaringType));
 
         var leftOut = new LeftOut();
         var matches = ScanAssembly(host, name_contains, return_type, parameter_types,
@@ -132,13 +133,15 @@ public static class FindMethodsTool
     /// One line per method in the reference form the other tools print and take, without
     /// parameter names, so a line copied into parameter_types matches; static is kept, and so is
     /// the return type, since a search by signature asks about both. A line that would read
-    /// alike another method's is written in full. Sorted by the reference.
+    /// alike another method's is written in full, and so is one in which a short name would stand
+    /// for two classes, within it, beside its class or among its overloads. Sorted by the reference.
     /// </summary>
     private static string FormatResults(List<IMethod> matches, int limit, string notShown)
     {
         var name = ReferenceFormatter.Distinguishing(matches,
             m => ReferenceFormatter.FormatMethodReference(m, full: false, withReturnType: true),
-            m => ReferenceFormatter.FormatMethodReference(m, full: true, withReturnType: true));
+            m => ReferenceFormatter.FormatMethodReference(m, full: true, withReturnType: true),
+            m => ReferenceFormatter.ReferenceNames(ReferenceFormatter.FormatMethodReference(m, full: true, withReturnType: true), m.Name));
         var lines = matches
             .Select(m => (Reference: name(m), Method: m))
             .OrderBy(entry => entry.Reference, StringComparer.Ordinal)

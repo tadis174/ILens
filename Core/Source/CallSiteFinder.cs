@@ -106,7 +106,8 @@ public static class CallSiteFinder
     /// <summary>
     /// The calls found and the callers whose calls were not all shown, with the name each caller
     /// is written by, <see cref="CallerName"/>: in full where another member the answer names, a
-    /// caller with calls shown or one in a not-shown block, would read alike.
+    /// caller with calls shown or one in a not-shown block, would read alike, or where a short
+    /// name in its line would stand for two classes.
     /// </summary>
     public sealed record Result(IReadOnlyList<CallSite> Calls, IReadOnlyList<Shortfall> Shortfalls,
         Func<ISymbol, string> CallerName);
@@ -130,7 +131,7 @@ public static class CallSiteFinder
             .Where(slot => !targets.Any(target => target.MetadataToken == slot.MetadataToken))
             .ToDictionary(slot => slot.MetadataToken);
         var bodies = host.CountCallsTo([.. targets, .. overridden.Values], slots);
-        var sources = host.AttributeToSource(bodies.Select(body => (ISymbol)body.Method).ToList());
+        var sources = host.AttributeToSource(bodies.Select(body => (ISymbol)body.Method).ToList(), shownApartAsIs: true);
 
         // Several bodies can belong to one source member, such as a method and its lambdas.
         // Decompiling the member once shows them all, so their counts are summed, separately for

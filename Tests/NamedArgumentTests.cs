@@ -45,25 +45,25 @@ public sealed class NamedArgumentTests
     public static TheoryData<string, string, string, string> OwnMembers => new()
     {
         // An unrelated class's Text is another member.
-        { Note, "Text", "assigned_by", $"10 writers of {Note}.Text [declared] (via set_Text):\n{TextWriters}" },
+        { Note, "Text", "assigned_by", $"10 writers of {Note}.Text [declared] (via set_Text, the backing field):\n{TextWriters}" },
         {
             Note, "Text", "used_by",
-            $"11 users of {Note}.Text [declared] (via get_Text, set_Text):\n" +
+            $"11 users of {Note}.Text [declared] (via get_Text, set_Text, the backing field):\n" +
             TextWriters.Replace($"{N}.InCode.Make()\n", $"{N}.InCode.Make()\n{N}.InCode.Read(NoteAttribute)\n")
         },
         // An attribute can only set.
-        { Note, "Text", "read_by", $"1 reader of {Note}.Text [declared] (via get_Text):\n{N}.InCode.Read(NoteAttribute)" },
+        { Note, "Text", "read_by", $"1 reader of {Note}.Text [declared] (via get_Text, the backing field):\n{N}.InCode.Read(NoteAttribute)" },
         // Asked for through a class that inherits it, the property is the same one.
         {
             $"{N}.SideNoteAttribute", "Text", "assigned_by",
-            $"10 writers of {Note}.Text [inherited from {Note}] (via set_Text):\n{TextWriters}"
+            $"10 writers of {Note}.Text [inherited from {Note}] (via set_Text, the backing field):\n{TextWriters}"
         },
-        { $"{N}.RemarkAttribute", "Text", "assigned_by", $"1 writer of {N}.RemarkAttribute.Text [declared] (via set_Text):\n{N}.Unrelated" },
+        { $"{N}.RemarkAttribute", "Text", "assigned_by", $"1 writer of {N}.RemarkAttribute.Text [declared] (via set_Text, the backing field):\n{N}.Unrelated" },
         // A class that declares the name anew has a member of its own, which an attribute of
         // that class sets.
-        { Note, "Title", "assigned_by", $"1 writer of {Note}.Title [declared] (via set_Title):\n{N}.Carriers" },
-        { $"{N}.OwnNoteAttribute", "Title", "assigned_by", $"1 writer of {N}.OwnNoteAttribute.Title [declared] (via set_Title):\n{N}.Redeclared" },
-        { Note, "Unset", "assigned_by", $"No writers of {Note}.Unset [declared] (via set_Unset)" },
+        { Note, "Title", "assigned_by", $"1 writer of {Note}.Title [declared] (via set_Title, the backing field):\n{N}.Carriers" },
+        { $"{N}.OwnNoteAttribute", "Title", "assigned_by", $"1 writer of {N}.OwnNoteAttribute.Title [declared] (via set_Title, the backing field):\n{N}.Redeclared" },
+        { Note, "Unset", "assigned_by", $"No writers of {Note}.Unset [declared] (via set_Unset, the backing field)" },
         // A field, beside the constructor and the method that write it in code.
         {
             Note, "Weight", "assigned_by",
@@ -79,10 +79,10 @@ public sealed class NamedArgumentTests
         },
         // C# binds a name to the declaration that introduced it, so an attribute of the class
         // that overrides Order sets NoteAttribute's.
-        { Note, "Order", "assigned_by", $"1 writer of {Note}.Order [declared] (via set_Order):\n{N}.Overridden" },
+        { Note, "Order", "assigned_by", $"1 writer of {Note}.Order [declared] (via set_Order, the backing field):\n{N}.Overridden" },
         {
             $"{N}.OrderedNoteAttribute", "Order", "assigned_by",
-            $"No writers of {N}.OrderedNoteAttribute.Order [declared] (via set_Order)\n" +
+            $"No writers of {N}.OrderedNoteAttribute.Order [declared] (via set_Order, the backing field)\n" +
             $"Override: code can call {Note}.Order instead, so only references to this override are listed; " +
             $"'call_sites' on get_Order and set_Order lists those calls whose receiver's type is " +
             $"{N}.OrderedNoteAttribute or derives from it."
@@ -97,16 +97,16 @@ public sealed class NamedArgumentTests
         },
         { Note, "set_Unset", "call_sites", $"No calls to {Note}.set_Unset(string)" },
         // The property itself carries the attribute that sets it.
-        { $"{N}.SelfAttribute", "Name", "assigned_by", $"1 writer of {N}.SelfAttribute.Name [declared] (via set_Name):\n{N}.SelfAttribute.Name" },
+        { $"{N}.SelfAttribute", "Name", "assigned_by", $"1 writer of {N}.SelfAttribute.Name [declared] (via set_Name, the backing field):\n{N}.SelfAttribute.Name" },
         // An attribute class with a type parameter.
         {
             $"{N}.TypedNoteAttribute<>", "Value", "assigned_by",
-            $"1 writer of {N}.TypedNoteAttribute<>.Value [declared] (via set_Value):\n{N}.Typed"
+            $"1 writer of {N}.TypedNoteAttribute<>.Value [declared] (via set_Value, the backing field):\n{N}.Typed"
         },
         // One attribute's bytes can be read two ways, only one of which sets Level.
         {
             $"{N}.SizedAttribute", "Level", "assigned_by",
-            $"1 writer of {N}.SizedAttribute.Level [declared] (via set_Level):\n{N}.LevelSet\n" +
+            $"1 writer of {N}.SizedAttribute.Level [declared] (via set_Level, the backing field):\n{N}.LevelSet\n" +
             $"Not checked: whether {N}.SizedAttribute on {N}.LevelSetOrNot sets it; " +
             "its bytes fit more than one size of ExternalLib.Pitch"
         },

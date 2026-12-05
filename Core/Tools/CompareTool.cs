@@ -469,7 +469,7 @@ public static class CompareTool
     private static string CodeToShow(AssemblyHost host, string build, IMethod method, IMethod copy, CompareFormat format) =>
         host.IsReferenceAssembly ? WithoutCode(build, method)
         : format == CompareFormat.Il ? AssemblyComparer.CodeOf(host, method)
-        : host.DecompileMethod(copy ?? method);
+        : host.DecompileMethod(copy ?? method) + host.CodeShownApart(method, shownInstead: copy);
 
     /// <summary>
     /// The answer for a name that finds members of different kinds in the two builds, such as a
@@ -553,7 +553,9 @@ public static class CompareTool
     /// alike, and where a short name stands for two different types among the types it and
     /// alongside's line write, as when a parameter's class gave way to one of the same name in
     /// another namespace beside another change. Those are the types after the name, read without
-    /// the name, which carries each method's class, another one for an extension method.
+    /// the name, which carries each method's class, another one for an extension method. Its own
+    /// line is also read with its class, as every answer reads it
+    /// (<see cref="ReferenceFormatter.NameAmong{T}"/>).
     /// </summary>
     private static string Reference(AssemblyHost host, AssemblyComparer.MethodSide side, IMethod copy,
         IMethod alongside = null)

@@ -146,8 +146,19 @@ namespace BaseShift.Namesakes
 
 namespace BaseShift.Namesakes.Alpha
 {
+    // Merge takes the other Badge, which its line would name by its own class's short name, and
+    // becomes internal; Twin takes its own class and becomes internal, and its line stays short.
     public class Badge
     {
+#if SHIFTED
+        internal void Merge(Beta.Badge other) { }
+
+        internal void Twin(Badge other) { }
+#else
+        public void Merge(Beta.Badge other) { }
+
+        public void Twin(Badge other) { }
+#endif
     }
 
     public enum Level

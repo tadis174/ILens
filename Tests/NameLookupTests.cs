@@ -194,12 +194,12 @@ public sealed class NameLookupTests : IClassFixture<ILensServerFixture>
             "its static constructor is named '.cctor'."
         },
         // A struct or enum that declares no constructor has none in the file.
-        { "decompile", "Spot", ".ctor", $"Member '.ctor' not found on {Names}.Spot, {NotFoundOn}{NoStructConstructor}" },
+        { "decompile", "Spot", ".ctor", $"Member '.ctor' not found on {Names}.Spot{NoStructConstructor}" },
         { "used_by", "Spot", "Spot", $"Member 'Spot' not found on {Names}.Spot, {NotFoundOn}{NoStructConstructor}" },
-        { "call_sites", "Spot", ".ctor", $"Method '.ctor' not found on {Names}.Spot, {NotFoundOn}{NoStructConstructor}" },
+        { "call_sites", "Spot", ".ctor", $"Method '.ctor' not found on {Names}.Spot{NoStructConstructor}" },
         {
             "decompile", "Tint", ".ctor",
-            $"Member '.ctor' not found on {Names}.Tint, {NotFoundOn}; an enum has no constructor."
+            $"Member '.ctor' not found on {Names}.Tint; an enum has no constructor."
         },
     };
 
@@ -304,7 +304,7 @@ public sealed class NameLookupTests : IClassFixture<ILensServerFixture>
         string text = await CallToolError("compare", arguments);
 
         Assert.Equal(
-            $"Error: ArgumentException: Method '.ctor' not found on {Names}.Spot, {NotFoundOn}{NoStructConstructor}",
+            $"Error: ArgumentException: Method '.ctor' not found on {Names}.Spot{NoStructConstructor}",
             text);
     }
 

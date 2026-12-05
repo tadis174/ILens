@@ -9,18 +9,23 @@ namespace Tests;
 /// name and VB in one named after the event with Event appended, VB's field for an
 /// auto-implemented property, an event's subscribers in a field without [CompilerGenerated],
 /// as the C# compiler before Roslyn wrote it, which <see cref="UnmarkedEventAssembly"/> writes,
-/// and the field value__ every enum keeps its value in. list_members and compare leave them out
-/// unless include_compiler_generated is set, uses names the event where code reads or writes its
-/// subscribers, used_by on a VB event lists the code that raises it, and used_by on an enum's
-/// underlying type names the enum where its field names that type. CallShapes.Gauge,
+/// the backing field of an auto-property, which C# names &lt;X&gt;k__BackingField and VB _X, as it
+/// does a WithEvents variable's, and the field value__ every enum keeps its value in. list_members
+/// and compare leave them out unless include_compiler_generated is set, uses names the event where
+/// code reads or writes its subscribers and the property where code outside its accessors reads or
+/// writes its backing field, used_by on a VB event lists the code that raises it, used_by, read_by
+/// and assigned_by on a property list the code that reads or writes its backing field, and used_by
+/// on an enum's underlying type names the enum where its field names that type. CallShapes.Gauge,
 /// CallShapes.Events, CallShapes.Defaults' Pace and Blank, BaseShift's Sides, Kinds and Retyped,
-/// BaseShift.Values' Width and Season, and VbModules.Events hold the cases.
+/// BaseShift.Values' Width and Season, VbModules.Events, VbModules.BackingFields and
+/// InterfaceShapes.BackingFields hold the cases.
 /// </summary>
 public sealed class GeneratedFieldTests : IClassFixture<ILensServerFixture>
 {
     private readonly ILensServerFixture _server;
     private readonly string _callShapesPath;
     private readonly string _vbModulesPath;
+    private readonly string _interfaceShapesPath;
     private readonly string _baseShiftPath;
     private readonly string _baseShift2Path;
 
@@ -30,9 +35,10 @@ public sealed class GeneratedFieldTests : IClassFixture<ILensServerFixture>
         var directory = Path.GetDirectoryName(_server.AssemblyPath)!;
         _callShapesPath = Path.Combine(directory, "CallShapes.dll");
         _vbModulesPath = Path.Combine(directory, "VbModules.dll");
+        _interfaceShapesPath = Path.Combine(directory, "InterfaceShapes.dll");
         _baseShiftPath = Path.Combine(directory, "BaseShift.dll");
         _baseShift2Path = Path.Combine(directory, "BaseShift2.dll");
-        foreach (var path in new[] { _callShapesPath, _vbModulesPath, _baseShiftPath, _baseShift2Path })
+        foreach (var path in new[] { _callShapesPath, _vbModulesPath, _interfaceShapesPath, _baseShiftPath, _baseShift2Path })
         {
             if (!File.Exists(path))
                 throw new FileNotFoundException(
@@ -420,6 +426,206 @@ public sealed class GeneratedFieldTests : IClassFixture<ILensServerFixture>
             "System.EventHandler.Invoke(object, EventArgs)\n" +
             "VbModules.Events.Bell.Changed",
             uses);
+    }
+
+    [Theory]
+    [InlineData("vb", "VbModules.BackingFields.Counter", "Grow",
+        "1 symbol used by VbModules.BackingFields.Counter.Grow() [declared]:\n" +
+        "VbModules.BackingFields.Counter.Size")]
+    [InlineData("vb", "VbModules.BackingFields.Counter", "Peek",
+        "1 symbol used by VbModules.BackingFields.Counter.Peek() [declared]:\n" +
+        "VbModules.BackingFields.Counter.Label")]
+    // The constructor writes Label's field and sets Size's initial value through its setter.
+    [InlineData("vb", "VbModules.BackingFields.Counter", ".ctor",
+        "3 symbols used by VbModules.BackingFields.Counter..ctor() [declared]:\n" +
+        "System.Object..ctor()\n" +
+        "VbModules.BackingFields.Counter.Label\n" +
+        "VbModules.BackingFields.Counter.set_Size(int)")]
+    [InlineData("vb", "VbModules.BackingFields.Counter", "Reset",
+        "1 symbol used by VbModules.BackingFields.Counter.Reset() [declared]:\n" +
+        "VbModules.BackingFields.Counter.Total")]
+    [InlineData("vb", "VbModules.BackingFields.Counter.Inner", "Bump",
+        "1 symbol used by VbModules.BackingFields.Counter.Inner.Bump(Counter) [declared]:\n" +
+        "VbModules.BackingFields.Counter.Size")]
+    // The field is named with the class's type parameter, and so is the property.
+    [InlineData("vb", "VbModules.BackingFields.Holder<>", "Clear",
+        "1 symbol used by VbModules.BackingFields.Holder<>.Clear() [declared]:\n" +
+        "VbModules.BackingFields.Holder<T>.Value")]
+    [InlineData("vb", "VbModules.BackingFields.Ringer", "Drop",
+        "1 symbol used by VbModules.BackingFields.Ringer.Drop() [declared]:\n" +
+        "VbModules.BackingFields.Ringer.Bell")]
+    // C# writes the property where a constructor sets a get-only one and where an initializer
+    // sets one.
+    [InlineData("cs", "InterfaceShapes.BackingFields.Box", ".ctor",
+        "4 symbols used by InterfaceShapes.BackingFields.Box..ctor(string) [declared]:\n" +
+        "InterfaceShapes.BackingFields.Box.Label\n" +
+        "InterfaceShapes.BackingFields.Box.Size\n" +
+        "InterfaceShapes.BackingFields.Box.set_Width(int)\n" +
+        "System.Object..ctor()")]
+    [InlineData("cs", "InterfaceShapes.BackingFields.Box", ".cctor",
+        "1 symbol used by InterfaceShapes.BackingFields.Box..cctor() [declared]:\n" +
+        "InterfaceShapes.BackingFields.Box.Count")]
+    [InlineData("cs", "InterfaceShapes.BackingFields.Holder<>", ".ctor",
+        "2 symbols used by InterfaceShapes.BackingFields.Holder<>..ctor(T) [declared]:\n" +
+        "InterfaceShapes.BackingFields.Holder<T>.Value\n" +
+        "System.Object..ctor()")]
+    public async Task Uses_NamesThePropertyWhereCodeOutsideItsAccessorsReadsOrWritesItsBackingField(
+        string language, string typeName, string memberName, string expected)
+    {
+        string text = await CallToolText("analyze", new()
+        {
+            ["assembly"] = language == "vb" ? _vbModulesPath : _interfaceShapesPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+            ["kind"] = "uses",
+        });
+
+        Assert.Equal(expected, text);
+    }
+
+    [Fact]
+    public async Task Uses_InsideAPropertysOwnAccessors_LeavesItsBackingFieldAGeneratedField()
+    {
+        var level = new Dictionary<string, object?>
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = "InterfaceShapes.BackingFields.Box",
+            ["member_name"] = "Level",
+            ["kind"] = "uses",
+        };
+
+        string property = await CallToolText("analyze", level);
+        string generated = await CallToolText("analyze", new(level) { ["include_compiler_generated"] = true });
+        // Asked of the accessor itself, without the route that drops the property from its own answer.
+        string getter = await CallToolText("analyze", new(level) { ["member_name"] = "get_Level" });
+        // The lambda in Lazy's getter reads the field in a method of its own, one of the getter's parts.
+        string lambda = await CallToolText("analyze", new(level) { ["member_name"] = "get_Lazy" });
+        string visualBasic = await CallToolText("analyze", new()
+        {
+            ["assembly"] = _vbModulesPath,
+            ["type_name"] = "VbModules.BackingFields.Counter",
+            ["member_name"] = "Size",
+            ["kind"] = "uses",
+        });
+
+        Assert.Equal(
+            "No symbols used by InterfaceShapes.BackingFields.Box.Level [declared] (via get_Level, set_Level)\n" +
+            "Not shown: 1 compiler-generated; include_compiler_generated lists it",
+            property);
+        Assert.Equal(
+            "1 symbol used by InterfaceShapes.BackingFields.Box.Level [declared] (via get_Level, set_Level):\n" +
+            "InterfaceShapes.BackingFields.Box.<Level>k__BackingField",
+            generated);
+        Assert.Equal(
+            "No symbols used by InterfaceShapes.BackingFields.Box.get_Level() [declared]\n" +
+            "Not shown: 1 compiler-generated; include_compiler_generated lists it",
+            getter);
+        Assert.Equal(
+            "2 symbols used by InterfaceShapes.BackingFields.Box.get_Lazy() [declared]:\n" +
+            "InterfaceShapes.BackingFields.Box.Compute(Func<int>)\n" +
+            "System.Func<int>..ctor(object, nint)",
+            lambda);
+
+        // The lambda asked about by its own name, which the compiler numbers, keeps the field
+        // as its getter does; a question about a generated method lists what is generated.
+        string methods = await CallToolText("find_methods", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = "InterfaceShapes.BackingFields.Box",
+            ["name_contains"] = "<get_Lazy>",
+            ["accessibility"] = "all",
+            ["include_compiler_generated"] = true,
+        });
+        string lambdaName = methods.Split('\n')[1].Split('(')[0]["InterfaceShapes.BackingFields.Box.".Length..];
+        string lambdaAlone = await CallToolText("analyze", new(level) { ["member_name"] = lambdaName });
+        Assert.Equal(
+            $"1 symbol used by InterfaceShapes.BackingFields.Box.{lambdaName}() [declared]:\n" +
+            "InterfaceShapes.BackingFields.Box.<Lazy>k__BackingField",
+            lambdaAlone);
+        Assert.Equal(
+            "No symbols used by VbModules.BackingFields.Counter.Size [declared] (via get_Size, set_Size)\n" +
+            "Not shown: 1 compiler-generated; include_compiler_generated lists it",
+            visualBasic);
+    }
+
+    [Theory]
+    [InlineData("vb", "VbModules.BackingFields.Counter", "Size", "used_by",
+        "4 users of VbModules.BackingFields.Counter.Size [declared] (via get_Size, set_Size, the backing field):\n" +
+        "VbModules.BackingFields.Counter..ctor()\n" +
+        "VbModules.BackingFields.Counter.Grow()\n" +
+        "VbModules.BackingFields.Counter.Inner.Bump(Counter)\n" +
+        "VbModules.BackingFields.Counter.Read()")]
+    [InlineData("vb", "VbModules.BackingFields.Counter", "Size", "read_by",
+        "3 readers of VbModules.BackingFields.Counter.Size [declared] (via get_Size, the backing field):\n" +
+        "VbModules.BackingFields.Counter.Grow()\n" +
+        "VbModules.BackingFields.Counter.Inner.Bump(Counter)\n" +
+        "VbModules.BackingFields.Counter.Read()")]
+    [InlineData("vb", "VbModules.BackingFields.Counter", "Size", "assigned_by",
+        "3 writers of VbModules.BackingFields.Counter.Size [declared] (via set_Size, the backing field):\n" +
+        "VbModules.BackingFields.Counter..ctor()\n" +
+        "VbModules.BackingFields.Counter.Grow()\n" +
+        "VbModules.BackingFields.Counter.Inner.Bump(Counter)")]
+    // A read-only property is set through its backing field, so who sets it is an answer.
+    [InlineData("cs", "InterfaceShapes.BackingFields.Box", "Label", "assigned_by",
+        "1 writer of InterfaceShapes.BackingFields.Box.Label [declared] (via the backing field):\n" +
+        "InterfaceShapes.BackingFields.Box..ctor(string)")]
+    [InlineData("cs", "InterfaceShapes.BackingFields.Box", "Label", "used_by",
+        "2 users of InterfaceShapes.BackingFields.Box.Label [declared] (via get_Label, the backing field):\n" +
+        "InterfaceShapes.BackingFields.Box..ctor(string)\n" +
+        "InterfaceShapes.BackingFields.Box.Read()")]
+    // The accessors read and write the field themselves, which is no use of the property by
+    // other code.
+    [InlineData("cs", "InterfaceShapes.BackingFields.Box", "Level", "used_by",
+        "1 user of InterfaceShapes.BackingFields.Box.Level [declared] (via get_Level, set_Level, the backing field):\n" +
+        "InterfaceShapes.BackingFields.Box.Read()")]
+    [InlineData("cs", "InterfaceShapes.BackingFields.Box", "Sink", "assigned_by",
+        "1 writer of InterfaceShapes.BackingFields.Box.Sink [declared] (via set_Sink, the backing field):\n" +
+        "InterfaceShapes.BackingFields.Box.Drain()")]
+    // No code sets a property without a setter through the interface member it implements, so
+    // who sets it ends without the line that names that member; who uses it keeps the line.
+    [InlineData("cs", "InterfaceShapes.BackingFields.Tagged", "Tag", "assigned_by",
+        "1 writer of InterfaceShapes.BackingFields.Tagged.Tag [declared] (via the backing field):\n" +
+        "InterfaceShapes.BackingFields.Tagged..ctor(string)")]
+    [InlineData("cs", "InterfaceShapes.BackingFields.Tagged", "Tag", "used_by",
+        "1 user of InterfaceShapes.BackingFields.Tagged.Tag [declared] (via get_Tag, the backing field):\n" +
+        "InterfaceShapes.BackingFields.Tagged..ctor(string)\n" +
+        "Implementation: code can call InterfaceShapes.BackingFields.ITagged.Tag instead; ask about that member for its uses.")]
+    public async Task OnAProperty_TheQuestionsWhoUsesReadsOrWritesIt_ListTheCodeThatReadsOrWritesItsBackingField(
+        string language, string typeName, string memberName, string kind, string expected)
+    {
+        string text = await CallToolText("analyze", new()
+        {
+            ["assembly"] = language == "vb" ? _vbModulesPath : _interfaceShapesPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+            ["kind"] = kind,
+        });
+
+        Assert.Equal(expected, text);
+    }
+
+    // Who sets a read-only property without a backing field, and who reads a write-only one
+    // whether or not it has one, since nothing outside the setter reads such a field.
+    [Theory]
+    [InlineData("Doubled", "assigned_by", "setter", "read-only")]
+    [InlineData("Sink", "read_by", "getter", "write-only")]
+    public async Task ReadOrAssign_OnAPropertyWithoutTheAccessor_IsAnError(
+        string memberName, string kind, string role, string shape)
+    {
+        CallToolResult result = await _server.Client.CallToolAsync("analyze", new Dictionary<string, object?>
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = "InterfaceShapes.BackingFields.Box",
+            ["member_name"] = memberName,
+            ["kind"] = kind,
+        });
+        string text = string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
+
+        Assert.True(result.IsError);
+        Assert.Equal(
+            $"Error: ArgumentException: Analysis kind '{kind}' on a property resolves to its {role}, and " +
+            $"InterfaceShapes.BackingFields.Box.{memberName} is {shape}. Use kind 'used_by' for every call site of the property.",
+            text);
     }
 
     /// <summary>

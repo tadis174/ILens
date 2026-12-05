@@ -124,7 +124,8 @@ public sealed class AssemblyComparer
     /// Enumerate every type whose presence or contents differ between A and B.
     /// <paramref name="namespaceFilter"/> restricts the walk to a single namespace
     /// when non-empty. Compiler-generated types are left out unless the comparer includes
-    /// them. Results are sorted by full type name. A type only one assembly defines carries
+    /// them, but the global type, which is compared where either build's holds code the program
+    /// wrote. Results are sorted by full type name. A type only one assembly defines carries
     /// where the other says it lies, as when a type moved to a library.
     /// </summary>
     public IEnumerable<TypeChange> EnumerateChangedTypes(string namespaceFilter)
@@ -136,6 +137,11 @@ public sealed class AssemblyComparer
             .ToDictionary(t => t.ReflectionName);
         var bTypes = SelectTypes(B, namespaceFilter, !_includeCompilerGenerated)
             .ToDictionary(t => t.ReflectionName);
+        // Every module has a global type, and each build decides alone whether its own holds code the
+        // program wrote (CompilerGeneratedFilter.IsGeneratedWhole). Where only one build's is kept, the
+        // other's is compared with it, so that the type is not reported as added or removed.
+        AddGlobalTypeOf(A, aTypes, bTypes);
+        AddGlobalTypeOf(B, bTypes, aTypes);
 
         foreach (var key in aTypes.Keys.Where(n => !bTypes.ContainsKey(n)).OrderBy(n => n))
             yield return new TypeChange(
@@ -262,21 +268,20 @@ public sealed class AssemblyComparer
     /// <summary>
     /// Which of <paramref name="listed"/>, the members a type's list of changes names, are written in
     /// full: those whose line names a type that a short name stands for beside another type among
-    /// the lines of their member's name. Those lines are read together, as a reader pairs a member
-    /// removed with one added, so a class that gave way to one of the same name in another namespace
-    /// beside another change shows, which the test of whole lines in <see cref="LineAmong"/> does
-    /// not see. Members of the name the list does not name do not count, and a line is read without
-    /// the member's own name (<see cref="ReferenceFormatter.WithoutName"/>).
+    /// the lines of their member's name, or beside its member's class, as list_members reads its
+    /// lines (<see cref="SignatureFormatter.DeclarationNames(IMember)"/>). Those lines are read
+    /// together, as a reader pairs a member removed with one added, so a class that gave way to one
+    /// of the same name in another namespace beside another change shows, which the test of whole
+    /// lines in <see cref="LineAmong"/> does not see. Members of the name the list does not name do
+    /// not count.
     /// </summary>
     private static Func<MemberEntry, bool> InFullAmong(IEnumerable<MemberEntry> listed)
     {
-        var namesakes = listed
-            .GroupBy(entry => entry.Symbol.Name, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key,
-                group => ReferenceFormatter.NamesakesAmong(group.Select(Tested)), StringComparer.Ordinal);
-        return entry => ReferenceFormatter.NamesOneOf(Tested(entry), namesakes[entry.Symbol.Name]);
+        var hides = ReferenceFormatter.HidingNamesakes(listed.Select(Names));
+        return entry => hides(Names(entry));
 
-        static string Tested(MemberEntry entry) => ReferenceFormatter.WithoutName(entry.Declaration, entry.Symbol.Name);
+        static ReferenceFormatter.LineNames Names(MemberEntry entry) =>
+            SignatureFormatter.DeclarationNames((IMember)entry.Symbol, entry.Declaration);
     }
 
     /// <summary>
@@ -672,13 +677,10 @@ public sealed class AssemblyComparer
 
     /// <summary>
     /// The text <see cref="ReferenceFormatter.Sides{T}"/> reads a member's declaration by for its
-    /// test: the declaration in full, without a constant's value or the parameters' defaults, which
-    /// name the parameter's own enum or, for a special value such as <c>Math.PI</c>, a class of the
-    /// core library, and without the member's own name, which a line writes as it is in either form
-    /// (<see cref="ReferenceFormatter.WithoutName"/>).
+    /// test: its class and the types the declaration names, as list_members reads them
+    /// (<see cref="SignatureFormatter.DeclarationNames(IMember)"/>).
     /// </summary>
-    public static string TypesNamed(IMember member) =>
-        ReferenceFormatter.WithoutName(SignatureFormatter.FormatDeclaration(member), member.Name);
+    public static string TypesNamed(IMember member) => SignatureFormatter.DeclarationNames(member).WithOwner;
 
     /// <summary>
     /// Whether two members matched in A and B are constants with different values. A field
@@ -766,8 +768,21 @@ public sealed class AssemblyComparer
         if (!string.IsNullOrEmpty(namespaceFilter))
             query = query.Where(t => t.Namespace == namespaceFilter);
         if (excludeCompilerGenerated)
-            query = query.Where(t => !CompilerGeneratedFilter.IsCompilerGenerated(t));
+            query = query.Where(t => !CompilerGeneratedFilter.IsGeneratedWhole(t));
         return query;
+    }
+
+    /// <summary>
+    /// Adds the global type of <paramref name="host"/> to <paramref name="types"/>, the types selected
+    /// in that build, where <paramref name="otherTypes"/>, the other build's, hold that build's global
+    /// type and <paramref name="types"/> hold none.
+    /// </summary>
+    private static void AddGlobalTypeOf(
+        AssemblyHost host, Dictionary<string, ITypeDefinition> types, Dictionary<string, ITypeDefinition> otherTypes)
+    {
+        if (otherTypes.Values.Any(CompilerGeneratedFilter.IsGlobalType) && !types.Values.Any(CompilerGeneratedFilter.IsGlobalType)
+            && host.TypeSystem.MainModule.TypeDefinitions.FirstOrDefault(CompilerGeneratedFilter.IsGlobalType) is { } global)
+            types[global.ReflectionName] = global;
     }
 
     private ChangeKinds ClassifyChangedType(ITypeDefinition a, ITypeDefinition b)
@@ -918,12 +933,11 @@ public sealed class AssemblyComparer
 
     /// <summary>
     /// Whether <paramref name="member"/> is left out unless the comparer includes generated
-    /// members: a compiler-generated one, or the copy of a method's code Burst keeps, which
-    /// counts as part of that method.
+    /// members: a compiler-generated one, the copy of a method's code Burst keeps among them,
+    /// which counts as part of that method.
     /// </summary>
     private static bool IsGenerated(ISymbol member) =>
-        member is IMember m
-        && (CompilerGeneratedFilter.IsCompilerGenerated(m) || CompilerGeneratedFilter.IsBurstManagedCopy(m));
+        member is IMember m && CompilerGeneratedFilter.IsCompilerGenerated(m);
 
     private static IMethod[] BodiesOf(ISymbol member) => member switch
     {

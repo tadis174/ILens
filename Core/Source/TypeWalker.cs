@@ -5,7 +5,8 @@ namespace ILens;
 
 /// <summary>
 /// Type-system traversal helpers. Centralized so the inheritance-walk boundary
-/// (stop at <c>System.Object</c>, follow class chain only) lives in one place.
+/// (stop below <c>System.Object</c>; the base class chain, or an interface's base interfaces)
+/// lives in one place.
 /// </summary>
 public static class TypeWalker
 {
@@ -27,16 +28,19 @@ public static class TypeWalker
 
     /// <summary>
     /// Walk the base class chain of <paramref name="type"/> that its own assembly defines,
-    /// excluding interfaces and <c>System.Object</c>. Yields base types closest-first.
+    /// excluding interfaces and <c>System.Object</c>, or for an interface the base interfaces its
+    /// own assembly defines. Yields each base type once: base classes closest-first, and base
+    /// interfaces each before its own, as <see cref="WalkConstructedBaseInterfaces"/> orders them.
     /// </summary>
     public static IEnumerable<ITypeDefinition> WalkBaseTypes(ITypeDefinition type) =>
-        WalkConstructedBaseTypes(type).Select(baseType => baseType.GetDefinition()!);
+        WalkConstructedBaseTypes(type).Select(baseType => baseType.GetDefinition()!).Distinct();
 
     /// <summary>
     /// The chain <see cref="WalkBaseTypes"/> yields, each base type as <paramref name="type"/>
     /// sees it: a generic base comes with the type arguments the chain gives it, so its
     /// <see cref="IType.GetSubstitution"/> turns a member's signature into the one the member
-    /// has on <paramref name="type"/>.
+    /// has on <paramref name="type"/>. For an interface, the base interfaces its own assembly
+    /// defines, as <see cref="WalkConstructedBaseInterfaces"/> orders them.
     /// </summary>
     /// <remarks>
     /// The walk stops at the first base class another assembly defines. ILens's type system
@@ -46,6 +50,14 @@ public static class TypeWalker
     /// that holds the assembly's references.
     /// </remarks>
     public static IEnumerable<IType> WalkConstructedBaseTypes(ITypeDefinition type)
+    {
+        if (type.Kind == TypeKind.Interface)
+            return WalkConstructedBaseInterfaces(type).Read
+                .Where(baseType => baseType.GetDefinition()!.ParentModule == type.ParentModule);
+        return WalkBaseClasses(type);
+    }
+
+    private static IEnumerable<IType> WalkBaseClasses(ITypeDefinition type)
     {
         IType current = type;
         for (var depth = 0; depth < MaxDepth; depth++)
@@ -68,12 +80,23 @@ public static class TypeWalker
     /// class that type system cannot read either ends the walk and is returned as
     /// <see cref="ExternalBases.Unread"/>: an unknown type, one of an assembly the resolver could
     /// not load or that the assembly it loaded does not hold, or a definition from the minimal
-    /// core library, which the type system falls back to when it finds no core library.
+    /// core library, which the type system falls back to when it finds no core library. For an
+    /// interface, the base interfaces another assembly defines, as
+    /// <see cref="WalkConstructedBaseInterfaces"/> orders them, and those it could not read as
+    /// one (<see cref="UnreadBase.Join"/>).
     /// </summary>
     /// <param name="counterpart">The type as a type system holding the assembly's references
     /// sees it, such as the decompiler's.</param>
     public static ExternalBases WalkExternalBaseTypes(ITypeDefinition counterpart)
     {
+        if (counterpart.Kind == TypeKind.Interface)
+        {
+            var (read, unread) = WalkConstructedBaseInterfaces(counterpart);
+            return new ExternalBases(
+                [.. read.Where(baseType => baseType.GetDefinition()!.ParentModule != counterpart.ParentModule)],
+                UnreadBase.Join(unread));
+        }
+
         var levels = new List<IType>();
         IType current = counterpart;
         for (var depth = 0; depth < MaxDepth; depth++)
@@ -169,15 +192,33 @@ public static class TypeWalker
 
     /// <summary>
     /// The base interfaces of <paramref name="type"/>, an interface, read in the type system it
-    /// belongs to, nearest first and each once: the interfaces it lists, and theirs in turn. C#
-    /// looks a name up among their members as among the interface's own. A base interface that
-    /// type system cannot read is among the unread ones instead, as
-    /// <see cref="UnreadBaseTypes"/> gives it. None for a type that is no interface.
+    /// belongs to, each once and each before the base interfaces it has itself: the interfaces it
+    /// lists, and theirs in turn. C# looks a name up among their members as among the
+    /// interface's own. A base interface that type system cannot read is among the unread ones
+    /// instead, as <see cref="UnreadBaseTypes"/> gives it. None for a type that is no interface.
     /// </summary>
     public static (IReadOnlyList<ITypeDefinition> Read, IReadOnlyList<UnreadBase> Unread) WalkBaseInterfaces(
         ITypeDefinition type)
     {
-        var read = new List<ITypeDefinition>();
+        var (read, unread) = WalkConstructedBaseInterfaces(type);
+        return ([.. read.Select(baseType => baseType.GetDefinition()!).Distinct()], unread);
+    }
+
+    /// <summary>
+    /// The base interfaces <see cref="WalkBaseInterfaces"/> gives, each as
+    /// <paramref name="type"/> sees it, with the type arguments the interfaces it lists give it.
+    /// </summary>
+    /// <remarks>
+    /// Metadata lists every base interface an interface has, its base interfaces' own among them,
+    /// so the order of a walk can put an interface after one of its base interfaces, where the
+    /// nearest level that declares a name would then be the base interface's. An interface has
+    /// more base interfaces than each of its own has, at least that one more, so the count, most
+    /// first, puts each before its base interfaces; the walk's order keeps the rest.
+    /// </remarks>
+    public static (IReadOnlyList<IType> Read, IReadOnlyList<UnreadBase> Unread) WalkConstructedBaseInterfaces(
+        IType type)
+    {
+        var read = new List<IType>();
         var unread = new List<UnreadBase>();
         if (type.Kind != TypeKind.Interface)
             return (read, unread);
@@ -196,14 +237,42 @@ public static class TypeWalker
                 {
                     if (definition.Kind != TypeKind.Interface)
                         continue;
-                    read.Add(definition);
+                    read.Add(baseType);
                     pending.Enqueue(baseType);
                 }
                 else if (definition is null || !IsObject(definition))
                     unread.Add(UnreadBase.Of(current, baseType));
             }
         }
-        return (read, unread);
+        var ordered = read
+            .Select((baseType, order) => (baseType, order, Bases: CountBaseInterfaces(baseType)))
+            .OrderByDescending(entry => entry.Bases)
+            .ThenBy(entry => entry.order)
+            .Select(entry => entry.baseType)
+            .ToList();
+        return (ordered, unread);
+    }
+
+    /// <summary>
+    /// How many base interfaces <paramref name="type"/> has, read or not, each counted once.
+    /// </summary>
+    private static int CountBaseInterfaces(IType type)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<IType>();
+        pending.Enqueue(type);
+        while (pending.TryDequeue(out var current))
+        {
+            foreach (var baseType in current.DirectBaseTypes)
+            {
+                if (baseType.Kind == TypeKind.Interface || baseType.GetDefinition() is null)
+                {
+                    if (seen.Add(baseType.ReflectionName))
+                        pending.Enqueue(baseType);
+                }
+            }
+        }
+        return seen.Count;
     }
 
     /// <summary>
@@ -380,9 +449,11 @@ public static class TypeWalker
 }
 
 /// <summary>
-/// The base classes of a type that another assembly defines, closest first, as a type system
-/// holding the assembly's references reads them, and the base class where that walk stopped
-/// because it could not read it, or null when the walk reached <c>System.Object</c>.
+/// The base classes of a type that another assembly defines, closest first, or for an interface
+/// its base interfaces another assembly defines, each before its own, as a type system holding
+/// the assembly's references reads them, and the base class that walk could not read, where it
+/// stops, or for an interface every base interface it could not read, as one; null where it read
+/// every one.
 /// </summary>
 public sealed record ExternalBases(IReadOnlyList<IType> Levels, UnreadBase Unread)
 {
@@ -392,12 +463,38 @@ public sealed record ExternalBases(IReadOnlyList<IType> Levels, UnreadBase Unrea
 /// <summary>
 /// A base class no type system ILens holds could read: its name, and the libraries the
 /// references to it name, each as the reference search left it (<see cref="UnreadLibrary"/>),
-/// none when the references name no assembly.
+/// none when the references name no assembly. For an interface it can stand for several base
+/// interfaces (<see cref="Join"/>).
 /// </summary>
 public sealed record UnreadBase(string TypeName, IReadOnlyList<UnreadLibrary> Libraries)
 {
+    /// <summary>The base types this one stands for where <see cref="Join"/> made it of several, and null for one.</summary>
+    private IReadOnlyList<UnreadBase> Several { get; init; }
+
     /// <summary>Why the class was not read, as a message says it.</summary>
-    public string Reason => UnreadLibrary.Reason([(TypeName, Libraries)]);
+    public string Reason => UnreadLibrary.Reason(Several?.Select(part => (part.TypeName, part.Libraries)) ?? [(TypeName, Libraries)]);
+
+    /// <summary>
+    /// What an answer did not search, as its line names it: <c>Lib.Widget and its base types</c>,
+    /// or <c>Lib.IFront, Lib.IBack and their base types</c> where this stands for several.
+    /// </summary>
+    public string AndBaseTypes => $"{TypeName} and {(Several is null ? "its" : "their")} base types";
+
+    /// <summary><see cref="AndBaseTypes"/> for a line that asks whether one of them has a member.</summary>
+    public string OrBaseTypes => $"{TypeName} or {(Several is null ? "its" : "their")} base types";
+
+    /// <summary>
+    /// <paramref name="unread"/>, the base interfaces of an interface that the type system it
+    /// belongs to could not read, as one: null for none, the one for one, and for several one
+    /// whose name lists them and whose reason gives each the libraries its references name.
+    /// </summary>
+    internal static UnreadBase Join(IReadOnlyList<UnreadBase> unread) => unread.Count switch
+    {
+        0 => null,
+        1 => unread[0],
+        _ => new UnreadBase(string.Join(", ", unread.Select(part => part.TypeName)),
+            [.. unread.SelectMany(part => part.Libraries).Distinct()]) { Several = unread },
+    };
 
     /// <summary>
     /// <paramref name="baseType"/>, the base class of <paramref name="derived"/>, with the

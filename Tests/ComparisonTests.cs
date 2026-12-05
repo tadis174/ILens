@@ -1022,6 +1022,47 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
         Assert.StartsWith("// BaseShift.Kinds.Till.Open() → void — only A has it.\n\n", text);
     }
 
+    // Point is a class in A and a record in B, which overrides the methods every class inherits
+    // from System.Object: A inherits them from another assembly and holds no code of them.
+    [Theory]
+    [InlineData("GetHashCode", null, "// BaseShift.Modifiers.Point.GetHashCode() → int — only B has it.\n\n")]
+    [InlineData("ToString", null, "// BaseShift.Modifiers.Point.ToString() → string — only B has it.\n\n")]
+    [InlineData("Equals", "object", "// BaseShift.Modifiers.Point.Equals(object) → bool — only B has it.\n\n")]
+    public async Task Compare_Bodies_AnOverrideOfAnObjectMethodOneBuildDeclares_IsOnlyThatBuilds(
+        string memberName, string? parameterType, string expectedStart)
+    {
+        var arguments = new Dictionary<string, object?>
+        {
+            ["assembly_a"] = BaseShiftPath("BaseShift.dll"),
+            ["assembly_b"] = BaseShiftPath("BaseShift2.dll"),
+            ["type_name"] = "BaseShift.Modifiers.Point",
+            ["member_name"] = memberName,
+        };
+        if (parameterType is null)
+            arguments["parameter_count"] = 0;
+        else
+            arguments["parameter_types"] = new[] { parameterType };
+        Assert.StartsWith(expectedStart, await CallToolText("compare", arguments));
+    }
+
+    // Neither build declares GetType, so the name means System.Object's, which another assembly
+    // defines; the core library the decompiler finds depends on the machine.
+    [Fact]
+    public async Task Compare_Bodies_AnObjectMethodNeitherBuildDeclares_NamesTheFileOfSystemObject()
+    {
+        string text = await CallToolError("compare", new()
+        {
+            ["assembly_a"] = BaseShiftPath("BaseShift.dll"),
+            ["assembly_b"] = BaseShiftPath("BaseShift2.dll"),
+            ["type_name"] = "BaseShift.Modifiers.Point",
+            ["member_name"] = "GetType",
+        });
+
+        Assert.StartsWith("Error: ArgumentException: BaseShift.Modifiers.Point inherits System.Object.GetType() from a " +
+            "base class this assembly does not define; System.Object comes from ", text);
+        Assert.EndsWith(".dll.", text);
+    }
+
     [Theory]
     [InlineData("BaseShift.dll", "BaseShift2.dll", "Depth", "BaseShift.Declarations.Accessors.Depth is a property, " +
         "and its declaration changed: public int Depth { get; } → public int Depth { get; set; }; " +
@@ -1746,7 +1787,7 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
     {
         // ldc.i4.s 1 and ldc.i4 1 load the same number, so both bodies decompile to return 1.
         var a = BurstShapedAssembly.Write("0000ABCD", BurstShapedAssembly.Returns(1));
-        var b = BurstShapedAssembly.Write("0000ABCD", il =>
+        var b = BurstShapedAssembly.Write("0000ABCD", (il, _) =>
         {
             il.Emit(OpCodes.Ldc_I4, 1);
             il.Emit(OpCodes.Ret);

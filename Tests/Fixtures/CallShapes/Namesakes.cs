@@ -239,12 +239,70 @@ namespace CallShapes.Namesakes
             basket.Hold(new List<Beta.Badge>());
         }
     }
+
+    /// <summary>
+    /// Members whose own line names two classes of one name, Alpha's and Beta's Badge or the
+    /// Entry classes nested in Box and in Bag: as two parameters, as a parameter beside a
+    /// condition, a return type, a list's type argument or an indexer's types, and the two
+    /// overloads of Clip, whose lines read apart by a parameter's default alone. Lone and Mirror
+    /// name one Badge, once and twice.
+    /// </summary>
+    public class Teller
+    {
+        public void Convert(Alpha.Badge from, Beta.Badge to) { }
+
+        public Beta.Badge Craft(Alpha.Badge from) => null;
+
+        public List<Alpha.Badge> Pluck(Beta.Badge badge) => null;
+
+        public void Nest(Box.Entry box, Bag.Entry bag) { }
+
+        public void Blend<T>(Alpha.Badge badge) where T : Beta.Badge { }
+
+        public Beta.Badge this[Alpha.Badge key] => null;
+
+        public void Clip(Alpha.Badge badge = null) { }
+
+        public void Clip(Beta.Badge badge) { }
+
+        public void Lone(Alpha.Badge badge) { }
+
+        public void Mirror(Alpha.Badge first, Alpha.Badge second) { }
+    }
+
+    /// <summary>
+    /// Calls the methods of <see cref="Teller"/> and of <see cref="Alpha.Badge"/> whose lines
+    /// name two classes of one name, one made for a type argument of the other Badge.
+    /// </summary>
+    public class Patron
+    {
+        public void Enter(Teller teller, Alpha.Badge badge)
+        {
+            teller.Convert(badge, null);
+            teller.Blend<Beta.Badge>(badge);
+            badge.Merge(null);
+        }
+    }
+
+    /// <summary>
+    /// Inherits Alpha's Badge's Merge, which takes Beta's Badge, and Twin, which takes Alpha's,
+    /// for the header decompile writes for an inherited member under the type asked about.
+    /// </summary>
+    public class Heir : Alpha.Badge { }
 }
 
 namespace CallShapes.Namesakes.Alpha
 {
-    /// <summary>A class that shares its name with a class of another namespace.</summary>
-    public class Badge { }
+    /// <summary>
+    /// A class that shares its name with a class of another namespace. Merge takes that class,
+    /// which its line would name by its own class's short name, and Twin takes its own class.
+    /// </summary>
+    public class Badge
+    {
+        public void Merge(Beta.Badge other) { }
+
+        public void Twin(Badge other) { }
+    }
 }
 
 namespace CallShapes.Namesakes.Beta

@@ -196,7 +196,7 @@ public sealed class ExplicitMemberTests : IClassFixture<ILensServerFixture>
 
         Assert.True(result.IsError, $"Expected a no-matching-overload error, got: {text}");
         Assert.Contains(
-            "Available: ExplicitMembers.Circle.Equals(object), " +
+            "Available: ExplicitMembers.Circle.Equals(object), System.Object.Equals(object), System.Object.Equals(object, object), " +
             "ExplicitMembers.Circle.System.IEquatable<ExplicitMembers.Circle>.Equals(Circle).", text);
     }
 

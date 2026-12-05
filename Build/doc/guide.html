@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ILens 13 — User Guide</title>
+<title>ILens 14 — User Guide</title>
 <style>
 :root {
   --brand-green:        #008800;
@@ -151,7 +151,7 @@ ul.tight li { margin: 0.3rem 0; }
   </div>
   <div class="header-text">
     <h1>ILens</h1>
-    <p class="version">Version 13 — user guide</p>
+    <p class="version">Version 14 — user guide</p>
     <p class="tagline">MCP server for inspecting .NET assemblies</p>
   </div>
 </div>
@@ -202,14 +202,14 @@ question is, which is why the baseline column repeats.</p>
 <tr><th>Task</th><th class="num"><code>ilspycmd</code> cost</th><th>ILens tool</th><th class="num">ILens cost</th></tr>
 </thead>
 <tbody>
-<tr><td>List the public types in a namespace</td><td class="num">1,240,053 tokens</td><td><code>find_types</code></td><td class="num">987 tokens</td></tr>
-<tr><td>See the API surface of one mid-sized class</td><td class="num">1,240,053 tokens</td><td><code>list_members</code></td><td class="num">692 tokens</td></tr>
-<tr><td>Find which types expose a given method</td><td class="num">1,240,053 tokens</td><td><code>find_methods</code></td><td class="num">668 tokens</td></tr>
+<tr><td>List the public types in a namespace</td><td class="num">1,237,146 tokens</td><td><code>find_types</code></td><td class="num">987 tokens</td></tr>
+<tr><td>See the API surface of one mid-sized class</td><td class="num">1,237,146 tokens</td><td><code>list_members</code></td><td class="num">692 tokens</td></tr>
+<tr><td>Find which types expose a given method</td><td class="num">1,237,146 tokens</td><td><code>find_methods</code></td><td class="num">668 tokens</td></tr>
 </tbody>
 </table>
 
 <p class="caption">Measured against <code>ICSharpCode.Decompiler.dll</code> 11.2.0.10050 on
-2026-11-08; token figures are character counts divided by 4, not a real tokenizer.</p>
+2026-12-05; token figures are character counts divided by 4, not a real tokenizer.</p>
 
 <p>ILens turns assembly inspection into bounded, targeted lookups instead of full-file dumps —
 which is what makes it cheap enough to leave registered as an always-available tool.</p>
@@ -502,6 +502,19 @@ and the classes enclosing it, as <code>find_methods</code> writes the two explic
 <code>CallShapes.Namesakes.Voucher</code>, whose return types share a short name:</p>
 <pre><code>static CallShapes.Namesakes.Voucher.op_Explicit(CallShapes.Namesakes.Voucher) → CallShapes.Namesakes.Alpha.Badge
 static CallShapes.Namesakes.Voucher.op_Explicit(CallShapes.Namesakes.Voucher) → CallShapes.Namesakes.Beta.Badge</code></pre>
+<p>A line is also written in full where its short form would let one short name stand for two
+different classes: within the line, as <code>find_methods</code> writes
+<code>CallShapes.Namesakes.Teller.Convert(CallShapes.Namesakes.Alpha.Badge, CallShapes.Namesakes.Beta.Badge) → void</code>;
+beside the member's own class, which the line writes before the member's name or under which
+<code>list_members</code> and <code>compare</code> list a declaration, as
+<code>CallShapes.Namesakes.Alpha.Badge.Merge(CallShapes.Namesakes.Beta.Badge) → void</code>, since a
+short <code>Badge</code> there would read as <code>CallShapes.Namesakes.Alpha.Badge</code> itself;
+or among the lines of one member's name, as <code>list_members</code> writes both overloads of
+<code>CallShapes.Namesakes.Teller.Clip</code>,
+<code>public void Clip(CallShapes.Namesakes.Alpha.Badge badge = null)</code> and
+<code>public void Clip(CallShapes.Namesakes.Beta.Badge badge)</code>, whose short lines read apart
+only by the default. A line whose short names each stand for one class is written short, as
+<code>CallShapes.Namesakes.Teller.Lone(Badge) → void</code> beside them.</p>
 <p>Only <code>list_members</code> and <code>compare</code>'s member lists print declarations,
 which show what the reference form leaves out: <code>this</code> before an extension method's
 first parameter, <code>params</code>, a parameter's default, and the <code>@</code> C# needs
@@ -532,9 +545,12 @@ on such an array; every other question refuses it.</p>
 
 <p id="conv-member-lookup"><strong>Member lookup.</strong> <code>decompile</code>,
 <code>analyze</code> and <code>compare</code> find a member of <code>type_name</code> by
-<code>member_name</code>. A name without a hint means the member of the most derived class that
-declares it, whatever kind of member that is, so a field that hides a base class's method of its
-name is the field; the method stays reachable through a hint or by asking the base class. A
+<code>member_name</code>. A name without a hint means the member of the nearest level that
+declares it, whatever kind of member that is. The levels are the type, then its base classes or,
+for an interface, its base interfaces, each before the base interfaces it has itself, then
+<code>System.Object</code>, as C#'s member lookup takes object's members for every type, an
+interface included. So a field that hides a base class's method of its name is the field; the
+method stays reachable through a hint or by asking the base class. A
 constructor is <code>.ctor</code> or the type's own simple name, <code>Vault</code> for
 <code>CallShapes.Vault</code>, and is looked for on that type alone. A static constructor is
 <code>.cctor</code> only, and a struct that declares no constructor has none, so where one is
@@ -555,10 +571,11 @@ hint of up to three parameters, each of which needs <code>member_name</code>:
 <a href="#conv-type-patterns">type patterns</a>; and <code>return_type</code>, which selects
 among conversion operators that differ in their return type alone. The hint is a filter, not a
 tie-breaker: a lone method that does not satisfy it is not returned, and that no overload matches
-is an answer of its own. It is matched against the type, then each base class, then the extension
-methods, then the explicit interface implementations, and the most derived level that satisfies
-it wins, so an overload a base class declares is found. It is held as an exact fit first, through
-that whole search, and only where nothing fits exactly is it held loosely, as
+is an answer of its own. It is matched against the levels named above, in their order, then the
+extension methods, then the explicit interface implementations, and the nearest level that
+satisfies it wins, so an overload a base class or base interface declares is found. It is held as
+an exact fit first, through that whole search, and only where nothing fits exactly is it held
+loosely, as
 <code>find_methods</code> holds a pattern, so an exact fit on a base class comes before a loose
 one on the class asked about. So
 <code>Truncate</code> with <code>parameter_types</code> <code>decimal</code> means
@@ -568,6 +585,40 @@ with <code>parameter_types</code> <code>T</code> on <code>CallShapes.Namesakes.S
 <code>Put&lt;T&gt;(T)</code> beside <code>Put(string)</code>. Where the name or the
 hint leaves several methods, or none, the error lists them and says what tells them apart, see
 <a href="#troubleshooting">Troubleshooting</a>.</p>
+<p>Through an interface, a name finds what its base interfaces declare. On the test assembly
+<code>InterfaceShapes.dll</code>, <code>InterfaceShapes.BaseInterfaces.IOwnList</code> declares
+nothing of the name <code>Size</code>, so <code>decompile</code> by <code>Size</code> answers with
+the property its base interface declares, under the line
+<code>// InterfaceShapes.BaseInterfaces.IOwnList.Size [inherited from InterfaceShapes.BaseInterfaces.IOwnBase]</code>.
+A member a derived interface declares hides its base interfaces' members of the name, and a
+member reached along two paths is one member. A name two base interfaces declare that do not
+derive from one another is an error naming both, as C# finds it ambiguous:
+<code>Member 'Value' on InterfaceShapes.BaseInterfaces.IBoth is ambiguous, as C# finds it: base
+interfaces that do not derive from one another declare InterfaceShapes.BaseInterfaces.ILeft.Value,
+InterfaceShapes.BaseInterfaces.IRight.Value. Ask for it through the interface that declares the one
+meant.</code> Where they declare methods alone, the answer is the overload error, which a hint
+settles, unless the methods take the same parameters and return the same type, which leaves the
+error above. A hint reaches past an overload on the derived interface to a base interface's method
+it fits.</p>
+<p>A name only <code>System.Object</code> declares, such as <code>ToString</code>,
+<code>Equals</code> or <code>GetHashCode</code> on a class that does not override it, means
+object's member. Another assembly defines it, so <code>decompile</code> and <code>analyze</code>
+answer with the error that names its file, here for <code>ToString</code> on
+<code>CallShapes.ObjectNames.Gadget</code>: <code>CallShapes.ObjectNames.Gadget inherits
+System.Object.ToString() from a base class this assembly does not define; System.Object comes from
+&lt;file&gt;.</code> This holds where ILens read every base class of the type. Past a base class it
+could not read, which may override <code>ToString</code>, the name is not found, and the error
+names that class as not searched, as for <code>ExternalUser.DerivedWidget</code> where the library
+of its base class is not found: <code>...; ExternalLib.Widget and its base types were not searched,
+since ILens could not load ExternalLib, Version=1.0.0.0.</code> A class that implements a member of
+such a name only explicitly is not answered with that implementation for the plain name, which C#
+never binds to it. <code>CallShapes.ObjectNames.Tally</code> implements
+<code>GetHashCode</code> only as <code>IEqualityComparer&lt;Tally&gt;.GetHashCode(Tally)</code>, so
+the error for its <code>GetHashCode</code> ends with <code>...; CallShapes.ObjectNames.Tally implements
+System.Collections.Generic.IEqualityComparer&lt;CallShapes.ObjectNames.Tally&gt;.GetHashCode(Tally)
+explicitly, which the full name reaches.</code> <code>decompile</code> by that full name,
+<code>System.Collections.Generic.IEqualityComparer&lt;CallShapes.ObjectNames.Tally&gt;.GetHashCode</code>,
+answers with it.</p>
 <p>Where no member of the name answers, the name finds an extension method the inspected assembly
 declares for the type, one of its base classes or one of its interfaces: any static method marked
 as an extension method, as a C# static class, a Visual Basic module or an F# class declares one,
@@ -578,7 +629,12 @@ takes <code>unmanaged</code> for <code>struct</code>, lets a ref struct meet a m
 constraints, fails a constraint that names a second type parameter, and lets a generic type asked
 without type arguments meet a constraint only where every construction of it does. A property,
 field or event of the name comes before any number of extension methods, except for
-<code>call_sites</code> and <code>compare</code>, which look for a method. The answer names the
+<code>call_sites</code> and <code>compare</code>, which look for a method. An extension method
+named like a member of <code>System.Object</code> is found only with a hint that none of object's
+members of the name fits, as C# binds it only for a call object's member does not fit:
+<code>ToString</code> on <code>CallShapes.ObjectNames.Gadget</code> with
+<code>parameter_types</code> <code>["Gadget", "string"]</code> finds
+<code>CallShapes.ObjectNames.GadgetExtensions.ToString(Gadget, string)</code>. The answer names the
 method under the class that declares it and marks it with the type it extends, here asked through
 another library's class of the test assembly <code>ExternalUser.dll</code>:</p>
 <pre><code>// ExternalUser.Extended.KettleExtensions.Boil(Kettle) → void [extension method on ExternalLib.Extended.Kettle]</code></pre>
@@ -628,8 +684,10 @@ fits only a type without them, <code>[]</code> fits only an array of one dimensi
 <code>include_compiler_generated</code>. Left false, they hide what the compiler or a source
 generator created: closures, lambdas, iterator and async state machines, anonymous types,
 backing fields and the other fields a compiler adds beside the member they belong to, the field
-an enum keeps its value in, <code>&lt;PrivateImplementationDetails&gt;</code>, and Unity and
-Burst source-generator output. A generated type named by <code>type_name</code> is listed or
+an enum keeps its value in, <code>&lt;PrivateImplementationDetails&gt;</code>, Unity and Burst
+source-generator output, and the copy of a method's code that Burst keeps under the name
+<code>X$BurstManaged</code> beside the method <code>X</code>, whose body Burst turns into a call to
+its wrapper. A generated type named by <code>type_name</code> is listed or
 searched whatever the switch says, in <code>list_members</code>, <code>find_methods</code> and
 <code>search_code</code>, since it was asked for by name; <code>search_code</code> searches it where
 the decompiler writes it as a type of its own. In <code>search_code</code>, a nested type the
@@ -640,7 +698,44 @@ whose search finds its contents. <code>analyze</code> lists generated results wh
 is asked about is generated itself: the member where <code>member_name</code> is given, and the
 type otherwise. Code the compiler moves out of the method it is written in, a lambda, a local
 function, an iterator or an async method, is reported under that method by <code>analyze</code>
-and <code>search_code</code> and compared as part of it by <code>compare</code>.</p>
+and <code>search_code</code> and compared as part of it by <code>compare</code>.
+<code>analyze</code> reports a use in Burst's copy under <code>X</code> as well, and
+<code>decompile</code> of <code>X</code> shows the copy's code after <code>X</code>'s own, while
+<code>call_sites</code> and <code>search_code</code> show a call or a line in the copy under the
+copy's name, since the decompiler writes the copy as a member of its own.</p>
+<p>In an F# assembly, the switch also governs what F# generates, whose names hold
+<code>@</code>: the classes of lambdas, closures and sequence, task and object expressions, such
+as <code>viaLambda@45</code>, the inner functions F# lifts out of a function, and the properties
+and fields it adds, such as <code>X@</code> and <code>@_instance</code>. Left false, the tools leave
+them out. A file's startup class, <code>&lt;StartupCode$X&gt;.$File</code>, whose static
+constructor holds the code written at a module's top level, is listed, and so is
+<code>main@</code>, the method on it that holds the top-level code of a program without
+<code>[&lt;EntryPoint&gt;]</code>, as F#'s console template writes one; <code>analyze</code> names
+<code>main@</code> as the user of what that code calls. <code>analyze</code> reports F#'s
+generated code under the function it was written in, whichever type F# nests its class in, and
+<code>compare</code> compares it as part of that function, while <code>search_code</code> and
+<code>call_sites</code> show it under the member that holds it in the decompiled code, since the
+decompiler writes it as a member of its own: a lambda's code under its <code>Invoke</code>, a task
+expression's under its state machine's <code>MoveNext</code>.</p>
+<p>The global type <code>&lt;Module&gt;</code> counts as generated, so <code>find_types</code>
+leaves it out, but its members are judged by their own names. A C++/CLI library keeps the
+functions and global variables its code writes outside any class on <code>&lt;Module&gt;</code>,
+under names such as <code>&lt;Module&gt;.Native.Values.Compute(int)</code>, and the tools list them
+without <code>include_compiler_generated</code>. What the compiler and its runtime add there is
+left out unless the switch is set: the static constructor, the dynamic initializers and the other
+names that hold <code>@</code>, the runtime's helpers, such as
+<code>&lt;CrtImplementationDetails&gt;.LanguageSupport.Initialize()</code>, and the fields whose
+names end in <code>$initializer$</code>. The rule above that a generated type named by
+<code>type_name</code> is listed or searched whatever the switch says does not hold for such a
+<code>&lt;Module&gt;</code>: named in <code>list_members</code>, <code>find_methods</code> or
+<code>search_code</code>, its members are judged by their own names too. A
+<code>&lt;Module&gt;</code> that holds only what a compiler adds, as a C# assembly's does, is
+treated as any other generated type: left out unless the switch is set, and listed or searched
+whole where <code>type_name</code> names it. Every type in C++/CLI's namespaces
+<code>&lt;CppImplementationDetails&gt;</code> and <code>&lt;CrtImplementationDetails&gt;</code>
+counts as generated, such as <code>$ArrayType$$$BY03K</code> and <code>ModuleLoadException</code>,
+while F#'s startup classes in <code>&lt;StartupCode$X&gt;</code>, whose namespace also begins with
+<code>&lt;</code>, are listed.</p>
 
 <p id="conv-accessibility"><strong>Accessibility.</strong> The tools that list API,
 <code>find_types</code>, <code>find_methods</code> and <code>list_members</code>, take
@@ -661,9 +756,36 @@ is not defined in this assembly, which forwards it to System.Private.CoreLib,
 Version=10.0.0.0.</code> for the .NET runtime's <code>System.Runtime.dll</code>.
 <code>analyze</code> answers questions about such a type from the inspected assembly's own
 references to it, <code>list_members</code> with <code>include_inherited</code> reads the members
-of base classes another assembly defines, and <code>decompile</code>, <code>analyze</code> and
-<code>compare</code> find by name an extension method the inspected assembly declares for such a
-type, as through a type it defines.</p>
+of base classes and base interfaces another assembly defines, and <code>decompile</code>,
+<code>analyze</code> and <code>compare</code> find by name an extension method the inspected
+assembly declares for such a type, as through a type it defines.</p>
+<p>ILens reads the base interfaces another assembly defines as it reads the base classes another
+assembly defines. A member that a lookup through a type of the inspected assembly finds on one of
+them has its code in the other assembly, so the answer is an error that names the file its type
+comes from. The test assembly <code>ExternalUser.dll</code> holds the interface
+<code>ExternalUser.Access.IOwnStand</code>, which inherits <code>Height</code> from another
+library's interface, and where ILens finds <code>ExternalLib.dll</code>, <code>decompile</code> of
+it by <code>Height</code> answers
+<code>ExternalUser.Access.IOwnStand inherits ExternalLib.Access.IStand.Height from a base interface
+this assembly does not define; ExternalLib.Access.IStand comes from &lt;file&gt;.</code> Through a
+class the error says <code>from a base class</code>, and for a member of
+<code>System.Object</code> through an interface <code>from a base type</code>.</p>
+<p><code>analyze</code> through another library's type by the name of a member one of its base
+types declares, a base class, a base interface or <code>System.Object</code>, answers for the type
+that declares the member, since the inspected assembly's code names an inherited member by that
+type, and for an override for the member whose slot it fills, which a virtual call names. On
+<code>ExternalUser.dll</code>, where ILens finds <code>ExternalLib.dll</code>, <code>used_by</code>
+through <code>ExternalLib.Access.ITallStand</code> by <code>Height</code> answers:</p>
+<pre><code>2 users of ExternalLib.Access.IStand.Height (via get_Height):
+ExternalUser.Access.Keeper.Read(Lantern, ITallStand)
+ExternalUser.Access.OwnStandReader.Read(IOwnStand)</code></pre>
+<p>This holds where the type itself declares no member of the name that the inspected assembly can
+name. Through a type that declares one, such as an override, the answer is about that member, and
+a call of an override names the member it overrides, so such a call is no use of the override.
+Where the inherited methods of the name lead to two types, as an override beside an overload the
+base class declares itself, the answer is the overload error, which a hint settles. Through an
+interface whose two base interfaces that do not derive from one another declare the name, the
+answer is the error that the name is ambiguous.</p>
 <p>Through another library's type, a member of the type with the name comes first where C# would
 bind it for a call from the inspected assembly, and keeps its answer, which for
 <code>decompile</code> is the error naming where the type comes from. That is a public instance
@@ -746,7 +868,8 @@ a method is named as that method, and an accessor as its property or event, in w
 line counts <code>members</code>. An assembly without such code answers without the line.</p>
 
 <p id="conv-strict"><strong>Strict arguments.</strong> An argument name a tool does not declare
-is rejected with the list of valid names. A parameter that does not apply to the question asked
+is rejected with the list of valid names, or with <code>It takes no arguments.</code> for
+<code>list_allowed_roots</code>, which takes none. A parameter that does not apply to the question asked
 is rejected too, such as <code>parameter_name</code> with a <code>kind</code> other than
 <code>call_sites</code>, or an overload hint without <code>member_name</code> in
 <code>decompile</code>, <code>analyze</code> or <code>compare</code>. A value a parameter
@@ -796,7 +919,9 @@ not included.</dd>
 <dd>Fully qualified declaring type, e.g. <code>System.IO.File</code>. An exact name asserts that
 the type exists, so a name that finds no type is an error rather than an empty list. A
 compiler-generated type named here has its methods listed whatever
-<code>include_compiler_generated</code> says.</dd>
+<code>include_compiler_generated</code> says, except the global type <code>&lt;Module&gt;</code>
+where it holds functions or variables the code wrote, as in a C++/CLI library, whose methods are
+judged by their own names, as in a search over the whole assembly.</dd>
 <dt><code>type_name_contains</code> <span class="badge badge-optional">optional</span> <code>string</code></dt>
 <dd>Case-insensitive substring of the declaring type's name, without namespace; cannot be
 combined with <code>type_name</code>. Matching nothing is an ordinary empty result. A text that
@@ -810,7 +935,9 @@ names or types the brackets hold.</dd>
 methods by their own accessibility. See <a href="#conv-accessibility">accessibility</a>.</dd>
 <dt><code>include_compiler_generated</code> <span class="badge badge-optional">optional</span> <code>bool</code></dt>
 <dd>Include what the compiler or a source generator created, such as names starting with
-<code>&lt;</code>. Default <code>false</code>. See <a href="#conv-generated">generated code</a>.</dd>
+<code>&lt;</code>. Default <code>false</code>. In a Unity assembly, that covers the copy of a
+method's code that Burst keeps under the name <code>X$BurstManaged</code>. See
+<a href="#conv-generated">generated code</a>.</dd>
 <dt><code>limit</code> <span class="badge badge-optional">optional</span> <code>int</code></dt>
 <dd>Maximum number of methods to list. Default 100.</dd>
 </dl>
@@ -832,8 +959,22 @@ apart from a namesake without them, as
 reference shows its keyword, <code>ref</code>, <code>out</code>, <code>in</code> or
 <code>ref readonly</code>, but no parameter shows <code>this</code> or <code>params</code>, which
 tell no two methods apart. Lines that would read alike, such as
-overloads that take classes of one name from two namespaces, are written in full; see
+overloads that take classes of one name from two namespaces, are written in full. So is a line in
+which one short name would stand for two classes, a parameter type beside another, beside the
+return type or beside the method's own class, as
+<code>CallShapes.Namesakes.Alpha.Badge.Merge(CallShapes.Namesakes.Beta.Badge) → void</code>, and
+so are overloads whose lines name two classes of one short name; see
 <a href="#conv-names">names</a>.</p>
+<p>In a C++/CLI library, the functions the code wrote outside any class, which C++/CLI keeps on
+the global type <code>&lt;Module&gt;</code>, are listed without
+<code>include_compiler_generated</code>, each named after <code>&lt;Module&gt;</code>, as
+<code>static &lt;Module&gt;.Native.Values.Compute(int) → int</code>. What the compiler and its
+runtime add there is left out unless the switch is set: the static constructor, the dynamic
+initializers and the other methods whose names hold <code>@</code>, and the runtime's helpers named
+<code>&lt;CrtImplementationDetails&gt;.X</code>, such as
+<code>&lt;CrtImplementationDetails&gt;.LanguageSupport.Initialize()</code>. So are the methods of
+the helper types in <code>&lt;CppImplementationDetails&gt;</code> and
+<code>&lt;CrtImplementationDetails&gt;</code>.</p>
 <p>When the <code>accessibility</code> filter left methods out, the list ends with a line that
 counts them. Asked of <code>CallShapes.dll</code>, one of the test assemblies in ILens's
 repository, for the methods of a class with an internal method, a private one and a static
@@ -900,7 +1041,13 @@ instance, matches as it stands as well.</dd>
 <a href="#conv-accessibility">accessibility</a>.</dd>
 <dt><code>include_compiler_generated</code> <span class="badge badge-optional">optional</span> <code>bool</code></dt>
 <dd>Include what the compiler or a source generator created, such as closure classes and state
-machines. Default <code>false</code>. See <a href="#conv-generated">generated code</a>.</dd>
+machines. Default <code>false</code>. That covers the global type <code>&lt;Module&gt;</code>
+every assembly has and, in a C++/CLI library, every type in the namespaces
+<code>&lt;CppImplementationDetails&gt;</code> and <code>&lt;CrtImplementationDetails&gt;</code>,
+such as <code>&lt;CppImplementationDetails&gt;.$ArrayType$$$BY03K</code> and
+<code>&lt;CrtImplementationDetails&gt;.ModuleLoadException</code>. F#'s startup classes in
+<code>&lt;StartupCode$X&gt;</code> are listed without it. See <a href="#conv-generated">generated
+code</a>.</dd>
 <dt><code>limit</code> <span class="badge badge-optional">optional</span> <code>int</code></dt>
 <dd>Maximum number of types to list. Default 100.</dd>
 </dl>
@@ -1019,8 +1166,8 @@ parameter's default. Default <code>false</code>.</dd>
 <dd>Include results the compiler or a source generator created, such as names starting with
 <code>&lt;</code>. Default <code>false</code>. When the symbol asked about is itself
 compiler-generated, the answer lists such results without it. Does not apply to kind
-<code>call_sites</code>, which reports a call in generated code under the member it was written
-in. See <a href="#conv-generated">generated code</a>.</dd>
+<code>call_sites</code>, which reports a call in generated code under the member the decompiled
+code shows it in. See <a href="#conv-generated">generated code</a>.</dd>
 <dt><code>limit</code> <span class="badge badge-optional">optional</span> <code>int</code></dt>
 <dd>Maximum number of results to list; for <code>call_sites</code>, of calls. Default 100.</dd>
 </dl>
@@ -1041,13 +1188,34 @@ X]</code>. An extension method found through the type it extends is named under 
 declares it, and X is the type it extends. Where another member of its name would read alike, the
 header writes the member in full:
 <code>1 user of CallShapes.Namesakes.Basket.Take(CallShapes.Namesakes.Alpha.Badge) [declared]:</code>.
+The header, and each member a list names, is also written in full where one short name in it
+would stand for two classes, as
+<code>1 user of CallShapes.Namesakes.Teller.Convert(CallShapes.Namesakes.Alpha.Badge, CallShapes.Namesakes.Beta.Badge) [declared]:</code>.
 A use inside a lambda, local function, iterator or async method is reported under the member it
-was written in, and a use inside an accessor under its property or event.</p>
+was written in, and a use inside an accessor under its property or event. In an F# assembly, a
+use inside a lambda, a closure, a sequence, task or object expression or an inner function F#
+lifted out is reported under the function it was written in, also where F# nests the class in
+the file's startup class or in the module around the function's class. For a method X compiled
+by Unity's Burst compiler, whose code Burst keeps in a copy named
+<code>X$BurstManaged</code>, <code>used_by</code>, <code>read_by</code>,
+<code>assigned_by</code> and <code>instantiated_by</code> report a use inside the copy under
+X.</p>
 <p>An answer that is empty only because compiler-generated results were left out says so under
 its header. Asked of <code>CallShapes.dll</code> what an async method uses whose code only
 awaits a task:</p>
 <pre><code>No symbols used by CallShapes.AsyncUses.Clerk.AwaitOnly(Task) [declared]
 Not shown: 17 compiler-generated; include_compiler_generated lists them</code></pre>
+<p>In a C++/CLI library, the functions and global variables the code wrote outside any class,
+which C++/CLI keeps on the global type <code>&lt;Module&gt;</code>, count as written code. They
+are named as users and as used symbols without <code>include_compiler_generated</code>, such as
+<code>&lt;Module&gt;.Native.Values.Make()</code> among the users of a class, and an answer about
+one of them leaves generated users and symbols out, as for any member the code wrote. Asked who
+sets a global variable that only the initializer the compiler added sets:</p>
+<pre><code>No writers of &lt;Module&gt;.Native.Limit [declared]
+Not shown: 1 compiler-generated; include_compiler_generated lists it</code></pre>
+<p>A function on <code>&lt;Module&gt;</code> whose address another function takes, such as a
+destructor passed to the runtime's unwind helper <code>___CxxCallUnwindDtor</code>, is reported
+as itself, not under the function that takes its address.</p>
 <p>Lines after the results name the route by which code can reach the member without naming it,
 <code>Override:</code> and <code>Implementation:</code>, or what the answer could not check,
 <code>Not checked:</code>; each is described below with the question it ends. A
@@ -1142,11 +1310,34 @@ consults the getter, <code>assigned_by</code> the setter, <code>used_by</code> b
 <code>uses</code> both for the outgoing direction. On an event, <code>used_by</code> covers the
 add, remove and invoke accessors and, for a field-like event of C# or Visual Basic, the field
 holding its subscriber list, so the answer includes the code that raises the event and not only
-the code that subscribes. The header names what was consulted:
-<code>(via get_Level, set_Level)</code>, or for an event
-<code>(via add_Announced, remove_Announced, the subscriber list)</code>. <code>uses</code> is
+the code that subscribes. On a property whose accessors the compiler wrote, an auto-property or a
+Visual Basic <code>WithEvents</code> variable, <code>read_by</code>, <code>assigned_by</code> and
+<code>used_by</code> also list the code outside the accessors that reads or writes the property's
+backing field, such as a constructor that sets a get-only property, an initializer, a record's
+members and Visual Basic code that names the field <code>_X</code>. The header names what was
+consulted: <code>(via get_Level, set_Level)</code>, or for an event
+<code>(via add_Announced, remove_Announced, the subscriber list)</code>. On a property that has a
+backing field, the header of <code>read_by</code>, <code>assigned_by</code> and
+<code>used_by</code> names it after the accessors,
+<code>(via get_Level, set_Level, the backing field)</code>. <code>uses</code> is
 not offered on an event; <code>uses</code> on a method names the event whose subscriber list its
-code reads or writes.</p>
+code reads or writes, and the property whose backing field its code reads or writes outside the
+property's own accessors. Inside those accessors the field stays hidden as
+compiler-generated.</p>
+<p>In an F# assembly, the properties F# keeps in a field of their own take the same route: a
+module value, a <code>member val</code>, a record's, a struct record's and an exception's field
+and a union case's field. Where F# code reads or writes such a field itself rather than through
+the accessors, <code>read_by</code>, <code>assigned_by</code> and <code>used_by</code> list that
+code as well, such as the static constructor of the file's startup class that initializes a
+module value, a class's constructor and members that set and read its <code>member val</code>
+properties, a function that reads a record's field and a match on a union. On a get-only one,
+<code>assigned_by</code> lists the code that sets it through its field. Asked of
+<code>FSharpCode.dll</code> who sets the module value <code>initialized</code>:</p>
+<pre><code>1 writer of FSharpCode.Shapes.initialized [declared] (via the backing field):
+&lt;StartupCode$FSharpCode&gt;.$Code..cctor()</code></pre>
+<p><code>uses</code> on such code names the property, also where the decompiled code shows the
+field by its F# name, such as <code>Reading@</code>: on
+<code>FSharpCode.Meter.Scaled(int)</code> it lists <code>FSharpCode.Meter.Reading</code>.</p>
 <p><strong>Attributes that set a member.</strong> An attribute that sets a field or property of
 its class by name, as <code>[Label(Text = "x")]</code> sets <code>Text</code>, writes the member
 without any instruction. <code>assigned_by</code> on such a field or property, and
@@ -1164,8 +1355,12 @@ attribute the compiler stores as flags or table rows rather than as an attribute
 <code>StructLayout</code>, <code>DllImport</code> and <code>MarshalAs</code>, is not read.</p>
 <p><strong>What a member uses.</strong> <code>uses</code> lists the members a method's code uses
 and the types it names outright. The code of its lambdas, local functions, iterator and async
-body counts as its own, a call through <code>base.</code> there included. A type gets a line where
-the code names it in a cast, a type test (<code>is</code>, <code>as</code>), an
+body counts as its own, a call through <code>base.</code> there included. In an F# assembly, so
+does the code of a function's lambdas, closures, sequence, task and object expressions and inner
+functions, wherever F# puts that code, so <code>uses</code> on the function lists what that code
+uses and not the generated class's constructor or cached instance. For a method that Burst
+compiles, the code of its copy <code>X$BurstManaged</code> counts as its own. A type gets a line
+where the code names it in a cast, a type test (<code>is</code>, <code>as</code>), an
 array creation, a <code>default</code> or <code>new</code> of a struct, a <code>sizeof</code> or
 a <code>typeof</code>. A type built from others gives a line for each, so
 <code>(Rack&lt;Bolt&gt;)value</code> gives <code>CallShapes.TypeUses.Bolt</code> and
@@ -1194,9 +1389,12 @@ the <code>AwaitOnly</code> answer above, and <code>include_compiler_generated</c
 author writes in the same method, on an awaiter type one of its awaits uses, is left out with
 them; the rethrow an <code>await foreach</code> brings stays. A called method's parameter passed
 by reference is written with the keyword its declaration has, <code>out</code>, <code>in</code>
-or <code>ref readonly</code>; ILens looks for the declaration where <code>decompile</code> looks
-for an assembly's references. Where it reads no declaration, it writes <code>ref</code> and the
-answer ends with a line that says why. Asked of <code>ExternalUser.dll</code>, whose library
+or <code>ref readonly</code>; ILens looks for the declaration in the library the call names,
+where <code>decompile</code> looks for an assembly's references. Where it reads no declaration
+there, it writes <code>ref</code> and the answer ends with a line that says why. It does so also
+where another library ILens read has a class of the same name that declares the method: that
+declaration is not the call's, so ILens does not take its keyword. Asked of
+<code>ExternalUser.dll</code>, whose library
 <code>ExternalLib.dll</code> lies in a folder that is no allow-root:</p>
 <pre><code>3 symbols used by ExternalUser.Keywords.Clerk.Count(Vault) [declared]:
 ExternalLib.Vault.Peek(ref int)
@@ -1234,7 +1432,16 @@ first argument, <code>KettleExtensions.Boil(kettle)</code> for <code>kettle.Boil
 call through <code>base.</code> in a lambda, an iterator or an async method stands under the
 member it is written in: <code>call_sites</code> on <code>CallShapes.BaseCalls.Gate.Open(int)</code>
 shows <code>base.Open(width)</code> and <code>base.Open(width + 1)</code> beneath
-<code>CallShapes.BaseCalls.Lodge.OpenTwice(int)</code>, which makes both calls in lambdas. With
+<code>CallShapes.BaseCalls.Lodge.OpenTwice(int)</code>, which makes both calls in lambdas. In an
+F# assembly, a call in a lambda, a closure, a sequence, task or object expression or an inner
+function F# lifted out stands under the member the decompiled code shows it in, a lambda's under
+its <code>Invoke</code> and a task expression's under its state machine's
+<code>MoveNext</code>, with its arguments like any other call: <code>call_sites</code> on
+<code>FSharpCode.Shapes.inLambda(int)</code> shows <code>inLambda(x)</code> beneath
+<code>FSharpCode.Shapes.viaLambda@45.Invoke(int)</code>. A call in the copy Burst keeps of a
+method's code stands under the copy's name, <code>X$BurstManaged</code>, since the decompiled
+code writes the copy as a member of its own. In a C++/CLI library, a call in a function whose
+address another function takes stands under that function, with its arguments. With
 <code>parameter_name</code>, each line shows only the argument that parameter receives, as the
 compiler bound it, so an omitted argument shows the parameter's default; a value that provably
 is the default is marked <code>(default)</code>. <code>non_default_only</code> keeps the other
@@ -1434,18 +1641,43 @@ the clause <code>what ExternalLib.Arrays.Beam derives from was not read, since .
 <p><strong>Types from other assemblies.</strong> For a type the assembly does not define, every
 type kind and <code>used_by</code>, <code>read_by</code> and <code>assigned_by</code> on a member
 are answered from the inspected assembly's references; see <a href="#conv-other-assemblies">other
-assemblies</a>. A method's header writes each parameter passed by reference with the keyword its
-declaration has, <code>2 users of ExternalLib.Vault.TryTake(int, out string):</code> where
-<code>ExternalUser.dll</code> is asked with its library's folder as an allow-root; where ILens
-read no declaration, it writes <code>ref</code> and the answer ends with the <code>Not checked:
-whether ref on a method of ...</code> line shown under <em>What a member uses</em>.
+assemblies</a>. <code>used_by</code>, <code>read_by</code> and <code>assigned_by</code> by the
+name of a member that one of the type's base types declares, a base class, a base interface or
+<code>System.Object</code>, answer for the type that declares the member, as the code names it,
+and for an override for the member whose slot it fills. Asked of
+<code>ExternalUser.dll</code> with its library's folder as an allow-root, <code>used_by</code>
+through <code>ExternalLib.Inherited.DepthSensor</code> by <code>Peak</code> answers
+<code>2 users of ExternalLib.Inherited.Sensor.Peak (via get_Peak):</code>. A type that itself
+declares a member of the name, one that the assembly can name, is answered for its own member,
+since the code names its own members on it and a call of its override names the member it
+overrides. Where the inherited methods of the name lead to two types, as
+<code>ExternalLib.Inherited.FineVernier</code> inherits <code>Vernier</code>'s override
+<code>Gap()</code> beside <code>Vernier</code>'s own <code>Gap(int)</code>, the answer is the
+overload error, which <code>parameter_count</code> or <code>parameter_types</code> settles: with
+<code>parameter_count</code> 0 it answers for <code>ExternalLib.Inherited.Caliper.Gap()</code>,
+whose slot that override fills. Through an interface whose two unrelated base interfaces declare
+the name, the answer is the error that the name is ambiguous. Where the assembly references no
+type that declares the member, the answer is the one for the type asked about. Through a type of
+the assembly, a member of <code>System.Object</code> is the error that names its file, as
+<code>decompile</code> answers: <code>... inherits System.Object.ToString() from a base class
+this assembly does not define; System.Object comes from ...</code>. An extension method named
+like such a member is found only with a hint that none of object's members fits.</p>
+<p>A method's header writes each parameter passed by reference with the keyword its declaration
+has, <code>2 users of ExternalLib.Vault.TryTake(int, out string):</code> where
+<code>ExternalUser.dll</code> is asked with its library's folder as an allow-root. Where any of
+the assembly's references to the method names a library ILens did not find, the header writes
+<code>ref</code>, also where another library's class of that name declares the method, as it
+does where the library found does not declare the method. The answer then ends with the
+<code>Not checked: whether ref on a method of ...</code> line shown under <em>What a member
+uses</em>, which names only the libraries whose references were not read from a declaration.
 <code>call_sites</code>, <code>uses</code>, <code>implements</code>, <code>overridden_by</code>
 and <code>implemented_by</code> on such a member are refused with the reason, unless the name
 finds an extension method this assembly declares, which every kind answers. An empty answer says
 why it is empty:</p>
 <ul class="tight">
-<li>about a type nothing in the assembly names, <code>This assembly neither defines nor
-references a type of that name.</code>, followed by the types the caller may have meant where
+<li>about a type nothing in the assembly names, also by the name of a member its base types
+declare, <code>This assembly neither defines nor references a type of that name.</code>,
+followed by the types the caller may have meant where
 types of that name lie in another namespace or class:
 <code>Types named Basket: CallShapes.Namesakes.Basket.</code></li>
 <li>about a type the assembly forwards to another assembly, asked of the <code>System.dll</code>
@@ -1490,9 +1722,13 @@ or member of its type.</code> For <code>assigned_by</code> the first sentence re
 a constant: only its declaration sets it, and the compiler copies its value into each place that
 uses it.</code>, and for a constant of another assembly's type <code>ExternalLib.Limits.Most is a
 constant in ExternalLib: ...</code></li>
-<li><code>read_by</code> on a write-only property, or <code>assigned_by</code> on a read-only one:
+<li><code>read_by</code> on a write-only property, also one that has a backing field, or
+<code>assigned_by</code> on a read-only one that has no backing field:
 <code>Analysis kind 'read_by' on a property resolves to its getter, and ... is write-only. Use
-kind 'used_by' for every call site of the property.</code></li>
+kind 'used_by' for every call site of the property.</code> On a read-only auto-property,
+<code>assigned_by</code> lists the code that sets it through its backing field, its
+constructors, without the <code>Implementation:</code> and <code>Override:</code> lines, since
+no code sets it through an interface member or a declaration it overrides.</li>
 <li>A property or event that declares no accessors, which only malformed metadata produces:
 <code>... declares no accessors, so it has no call sites to analyze.</code></li>
 <li>A parameter given with a kind it does not apply to: <code>parameter_name and non_default_only
@@ -1542,8 +1778,9 @@ a file name.</code>, or for a <code>.deps.json</code> a last clause such as <cod
 manifest, Read.deps.json, names a folder outside the NuGet package folders.</code> These three
 kinds run a reference search of their own, which would look up such a name or folder without
 the checks ILens makes; every other kind answers such an assembly as usual.</li>
-<li>The type or the member does not resolve, the name finds several overloads, or a base class
-from another assembly declares the member — see <a href="#conv-member-lookup">member lookup</a>
+<li>The type or the member does not resolve, the name finds several overloads, two base interfaces
+that do not derive from one another declare it, or a base type another assembly defines,
+<code>System.Object</code> included, declares the member — see <a href="#conv-member-lookup">member lookup</a>
 and <a href="#troubleshooting">Troubleshooting</a>.</li>
 </ul>
 <h4>See also</h4>
@@ -1880,7 +2117,9 @@ whether each target and lookup still binds and what changed in it.</p>
 <dd>Path to the .NET assembly to inspect (must be under an allowed root).</dd>
 <dt><code>type_name</code> <span class="badge badge-required">required</span> <code>string</code></dt>
 <dd>Fully qualified type name, e.g. <code>System.IO.File</code>. A compiler-generated type named
-here has its members listed whatever <code>include_compiler_generated</code> says.</dd>
+here has its members listed whatever <code>include_compiler_generated</code> says, but for the
+global type <code>&lt;Module&gt;</code> where it holds functions or variables the code wrote, as in a
+C++/CLI library: its members are judged by their own names, see <em>The global type</em> below.</dd>
 <dt><code>kinds</code> <span class="badge badge-optional">optional</span> <code>(method | property | field | event | nested_type)[]</code></dt>
 <dd>Kinds of member to list, all when omitted.</dd>
 <dt><code>accessibility</code> <span class="badge badge-optional">optional</span> <code>public | public_protected | all</code></dt>
@@ -1899,8 +2138,9 @@ type's name, under which it is listed, the name with brackets included, as
 <code>Cache&lt;&gt;</code> finds the constructors of <code>Cache&lt;T&gt;</code>, and by
 <code>.ctor</code> or <code>.cctor</code>.</dd>
 <dt><code>include_inherited</code> <span class="badge badge-optional">optional</span> <code>bool</code></dt>
-<dd>Include members declared on base types, stopping at <code>System.Object</code>, base classes
-another assembly defines included. Default <code>false</code>.</dd>
+<dd>Include members declared on base types: the base classes, or for an interface the base
+interfaces, those another assembly defines included. The members of <code>System.Object</code> are
+not listed for any type. Default <code>false</code>.</dd>
 <dt><code>include_compiler_generated</code> <span class="badge badge-optional">optional</span> <code>bool</code></dt>
 <dd>Include what the compiler or a source generator created, such as the field that holds an
 event's subscribers. Default <code>false</code>. See <a href="#conv-generated">generated
@@ -1971,6 +2211,14 @@ assembly:</p>
   public void Take(CallShapes.Namesakes.Bag.Entry entry)
   public void Take(CallShapes.Namesakes.Beta.Badge badge)
   public void Take(CallShapes.Namesakes.Box.Entry entry)</code></pre>
+<p>A line is also written in full where one short name in it would stand for two classes: within
+a declaration, beside the class the member belongs to, or among the declarations of one member's
+name. So the list of <code>CallShapes.Namesakes.Alpha.Badge</code> holds
+<code>public void Merge(CallShapes.Namesakes.Beta.Badge other)</code>, and that of
+<code>CallShapes.Namesakes.Teller</code> both overloads of <code>Clip</code>,
+<code>public void Clip(CallShapes.Namesakes.Alpha.Badge badge = null)</code> and
+<code>public void Clip(CallShapes.Namesakes.Beta.Badge badge)</code>, which read apart only by a
+default.</p>
 <p><strong>Interfaces.</strong> An interface's method, property or event carries the word that
 stands for the body its line does not show: none for a member the implementing type supplies,
 <code>virtual</code> for one with a default implementation, <code>sealed</code> for one no
@@ -2010,11 +2258,23 @@ attribute:</p>
 1 member of extension&lt;T&gt;(List&lt;T&gt; readings) where T : IComparable&lt;T&gt;:
   public T First()
 Not shown: 1 internal or private</code></pre>
-<p><strong>Fields a compiler adds.</strong> The fields a compiler adds beside the member they
+<p><strong>Members a compiler adds.</strong> The fields a compiler adds beside the member they
 belong to are left out unless <code>include_compiler_generated</code> is set: the field that
 holds an event's subscribers, Visual Basic's field for an auto-property or a
 <code>WithEvents</code> variable, the fields F# adds, the lambdas an older C# compiler kept in
-fields, and the field every enum keeps its value in.</p>
+fields, and the field every enum keeps its value in. So is the copy of a method's code that Burst
+keeps under the name <code>X$BurstManaged</code> in a class with a method <code>X</code> Burst
+compiles.</p>
+<p><strong>The global type.</strong> A C++/CLI library keeps the functions and global variables
+its code writes outside any class on <code>&lt;Module&gt;</code>. <code>list_members</code> of
+<code>&lt;Module&gt;</code> lists them, such as
+<code>public static int Native.Values.Compute(int value)</code> and
+<code>public static int Native.Limit</code>, and leaves out what the compiler and its runtime added
+unless <code>include_compiler_generated</code> is set: the static constructor, the dynamic
+initializers and the other names that hold <code>@</code>, the runtime's helpers, such as
+<code>&lt;CrtImplementationDetails&gt;.LanguageSupport.Initialize()</code>, and the fields whose
+names end in <code>$initializer$</code>. A <code>&lt;Module&gt;</code> that holds only what a
+compiler adds, such as a C# assembly's static constructor, is listed whole.</p>
 <p><strong>Inherited members.</strong> With <code>include_inherited</code>, a base class's member
 is left out only where a class below declares one that hides it as C# does: of the same kind and
 name, and for a method or an indexer with the same parameter types and, for a method, the same
@@ -2037,6 +2297,27 @@ Not shown: what ExternalLib.Widget and its base types declare; ILens could not l
 <a href="#conv-other-assemblies">other assemblies</a> explains with what to do for each. Here,
 with that folder as another <code>--allow-root</code>, the answer lists the 10 members, those of
 <code>Widget</code> marked <code>[from ExternalLib.Widget]</code>.</p>
+<p>On an interface, <code>include_inherited</code> lists the members its base interfaces declare,
+each marked with its interface. Asked of <code>InterfaceShapes.dll</code>:</p>
+<pre><code>3 members of public interface InterfaceShapes.BaseInterfaces.IOwnList : IOwnBase:
+1 method:
+  public void Grow(int by)  [from InterfaceShapes.BaseInterfaces.IOwnBase]
+1 property:
+  public int Size { get; }  [from InterfaceShapes.BaseInterfaces.IOwnBase]
+1 event:
+  public event EventHandler Changed  [from InterfaceShapes.BaseInterfaces.IOwnBase]</code></pre>
+<p>A base interface's member is left out only where an interface that derives from its interface
+declares one that hides it. So a name two base interfaces declare that do not derive from one
+another is listed for both, as <code>public int Value { get; }</code> from <code>ILeft</code> and
+from <code>IRight</code> under <code>InterfaceShapes.BaseInterfaces.IBoth</code>. An interface over
+two constructions of one generic interface marks each member with the construction it came by, as
+<code>public void Consume(T item)  [from InterfaceShapes.BaseInterfaces.IConsume&lt;int&gt;]</code>
+beside the same line from <code>IConsume&lt;string&gt;</code>. Base interfaces another assembly
+defines are read as base classes another assembly defines are. Where their library could not be
+read, the line that ends the list names every base interface not read, as for
+<code>ExternalUser.Inherited.IOwnFrontBack</code> of <code>ExternalUser.dll</code>:
+<code>Not shown: what ExternalLib.Inherited.IFront, ExternalLib.Inherited.IBack and their base
+types declare; ILens could not load ExternalLib, Version=1.0.0.0</code>.</p>
 <h4>Errors</h4>
 <ul class="tight">
 <li>The type does not resolve to a type the assembly defines — see
@@ -2105,7 +2386,10 @@ generic method carries its type parameters, <code>CallShapes.Namesakes.Store.Get
 <code>ICSharpCode.Decompiler.TypeSystem.FullTypeName..ctor(string) → void</code>. Where another
 member of the type would read alike in that short form, the comment writes every type with its
 namespace: <code>CallShapes.Namesakes.Basket.Take(CallShapes.Namesakes.Beta.Badge) → void</code>,
-beside a <code>Take</code> that takes the <code>Badge</code> of another namespace.</p>
+beside a <code>Take</code> that takes the <code>Badge</code> of another namespace. It does so as
+well where one short name in it would stand for two classes:
+<code>// CallShapes.Namesakes.Teller.Convert(CallShapes.Namesakes.Alpha.Badge,
+CallShapes.Namesakes.Beta.Badge) → void</code>.</p>
 <p>A method gives its body. A property or event name gives the whole declaration
 with its accessor bodies, and a field name the field's declaration with the initializer the
 compiler moved into the constructors: on <code>BaseShift.dll</code>,
@@ -2129,9 +2413,34 @@ get
 {
 	return field;
 }</code></pre>
+<p><strong>Code generated apart from a method.</strong> The decompiler writes some of a method's
+code apart from it, in members of their own. That code follows the method, each part after a line
+<code>// Generated: &lt;member&gt;</code>, as in the C# view of
+<a href="#tool-compare"><code>compare</code></a>. For a method <code>X</code> that Burst compiles,
+whose own body only calls Burst's wrapper, it is Burst's copy of its code,
+<code>X$BurstManaged</code>, which holds the code Burst compiles, and which the C# view of
+<code>compare</code> shows in the method's place instead. For an F# function, it is the code
+of its lambdas, closures, sequence, task and object expressions and inner functions. An extension
+method and an accessor asked for by its IL name, such as <code>get_X</code>, get the same. C#'s
+lambdas and state machines add nothing, since the decompiler writes them into the method. Asked of
+<code>FSharpCode.dll</code>, a test assembly, for <code>viaLambda</code> on
+<code>FSharpCode.Shapes</code>:</p>
+<pre><code>// FSharpCode.Shapes.viaLambda(FSharpList&lt;int&gt;) → FSharpList&lt;int&gt;
+using Microsoft.FSharp.Collections;
+
+public static FSharpList&lt;int&gt; viaLambda(FSharpList&lt;int&gt; xs)
+{
+	return ListModule.Map(viaLambda@45.@_instance, xs);
+}
+
+// Generated: FSharpCode.Shapes.viaLambda@45.Invoke(int)
+public override int Invoke(int x)
+{
+	return inLambda(x);
+}</code></pre>
 <p><strong>Where a member was found.</strong> When the type asked about does not declare the
 member, the comment ends with a mark. <code>[inherited from X]</code> names the base class that
-declares it. <code>[extension method on X]</code> marks an extension method found from the type
+declares it, or the base interface where the type asked about is an interface. <code>[extension method on X]</code> marks an extension method found from the type
 it extends: the comment names the method under the class that declares it, and X is the type its
 first parameter extends. Asked of <code>CallShapes.dll</code> for <code>Dim</code> on
 <code>CallShapes.Receivers.DeskLamp</code>, which derives from <code>Lamp</code>:</p>
@@ -2166,8 +2475,8 @@ public static void Boil(this Kettle kettle)
 }</code></pre>
 <p>Give the folder that holds the library as an allow-root, and the line goes; the line's other
 reasons are under <a href="#conv-other-assemblies">types from other assemblies</a>. A member that
-a base class from another assembly declares is not decompiled here: the error names the file
-that holds it.</p>
+a base type from another assembly declares, <code>System.Object</code> included, is not
+decompiled here: the error names the file that holds it.</p>
 <p><strong>A whole type.</strong> A top-level type comes with its using lines, its namespace and
 its nested types. A nested type comes alone, under a comment that names it,
 <code>// SearchText.Outer.Inner</code>, with the using lines it needs and without the types around
@@ -2214,7 +2523,9 @@ analyze with kind 'extension_methods' and decompile, analyze and compare with me
 to find the extension methods code can call on it.</code></li>
 <li>No member of the name on the type, its base types or as an extension method:
 <code>Member '...' not found on ..., its base types, or as an extension method</code>
-(<code>Method '...'</code> with a hint). The message ends with what applies:
+(<code>Method '...'</code> with a hint). A constructor is looked for on the type alone, so for
+<code>.ctor</code> or <code>.cctor</code> the message names the type alone: <code>Member '.ctor'
+not found on &lt;type&gt;.</code> The message ends with what applies:
 <code>; a struct that declares no constructor has none in the assembly, and instantiated_by lists
 where it is created</code>, <code>; an enum has no constructor</code>, <code>; its static
 constructor is named '.cctor'</code>, <code>; its indexer is named Entry: ...get_Entry(int),
@@ -2238,7 +2549,13 @@ after its name, as listed: ...</code>; the other advice texts point to
 <code>parameter_count</code> or <code>parameter_types</code>, to <code>return_type</code>, to
 types written as listed, or say that the candidates cannot be narrowed further.</li>
 <li>A hint that no overload satisfies: <code>No overload of '...' on ... matches ... Available:
-...</code>, listing every overload of the name across the base classes.</li>
+...</code>, listing every method of the name the lookup found on the type, its base types and
+among the extension methods.</li>
+<li>Through a type of another assembly whose library ILens read, a hint that fits none of the
+type's methods of the name and no extension method this assembly declares for it: <code>No
+overload of 'Pour' through ExternalLib.Extended.Kettle matches parameter types (string). Available:
+ExternalLib.Extended.Kettle.Pour(int), ExternalUser.Extended.KettleExtensions.Pour(Kettle,
+string).</code>, in place of the error that names where the type comes from.</li>
 <li>A name that stands for several members at one level: two kinds of member
 (<code>Member '...' on ... is ambiguous — it exists as more than one member kind ...</code>),
 several indexers (<code>Property 'Entry' on ... has 2 overloads — ...</code>; name an accessor
@@ -2246,11 +2563,23 @@ with <code>parameter_types</code>), several explicit interface implementations (
 ... names 2 explicit interface implementations: ... Pass the full name of one instead.</code>),
 or several events in non-C# metadata (<code>Event '...' on ... has 2 entries with the same name —
 non-C# metadata. Candidates: ...</code>).</li>
+<li>Through an interface, a name two base interfaces declare that do not derive from one another,
+which C# finds ambiguous: <code>Member 'Value' on InterfaceShapes.BaseInterfaces.IBoth is
+ambiguous, as C# finds it: base interfaces that do not derive from one another declare
+InterfaceShapes.BaseInterfaces.ILeft.Value, InterfaceShapes.BaseInterfaces.IRight.Value. Ask for it
+through the interface that declares the one meant.</code> Methods of such a name get the overload
+error, which a hint settles, unless they take the same parameters and return the same type.</li>
 <li>An accessor name whose property or event lacks that accessor: <code>Property 'Text' on
 BaseShift.Sides.Banner has no setter.</code>, or <code>Event '...' on ... has no add
 accessor.</code></li>
-<li>The member is declared on a base class another assembly defines: <code>... inherits ... from
-a base class this assembly does not define; ... comes from &lt;file&gt;.</code></li>
+<li>The member is declared on a base type another assembly defines, <code>System.Object</code>
+included, as for <code>ToString</code> on a class that does not override it: <code>... inherits ...
+from a base class this assembly does not define; ... comes from &lt;file&gt;.</code> It reads
+<code>from a base interface</code> for a member of another library's base interface, and
+<code>from a base type</code> for a member of <code>System.Object</code> asked for through an
+interface. Where the type implements a member of the name explicitly, the message ends by naming
+that implementation, which its full name reaches: <code>...; &lt;type&gt; implements &lt;full
+name&gt;(&lt;parameter types&gt;) explicitly, which the full name reaches.</code></li>
 <li>Code the decompiler cannot read, such as code that names an array type without dimensions,
 which no compiler writes but a tool that guards an assembly against decompiling can, fails with the
 decompiler's own error, passed on with its type and message: <code>Error:
@@ -2289,7 +2618,9 @@ searched.</dd>
 <dd>Search the types and members the compiler generated as well; see
 <a href="#conv-generated">generated code</a>. Default <code>false</code>. A generated type that
 <code>type_name</code> names is searched either way where the decompiler writes it as a type of
-its own, such as <code>&lt;&gt;z__ReadOnlyArray&lt;&gt;</code>.</dd>
+its own, such as <code>&lt;&gt;z__ReadOnlyArray&lt;&gt;</code>, but for the global type
+<code>&lt;Module&gt;</code> where it holds functions or variables the code wrote, as in a C++/CLI
+library: its members are judged by their own names.</dd>
 <dt><code>limit</code> <span class="badge badge-optional">optional</span> <code>int</code></dt>
 <dd>Maximum number of matching lines to list. Default 100.</dd>
 </dl>
@@ -2351,8 +2682,9 @@ with one second for each line.</p>
 members the compiler generated are neither searched nor decompiled. The code the compiler moves
 out of a method, such as a lambda or an iterator, is searched either way, under the method it is
 written in, since the decompiled C# shows it there. The class that holds the compiler's helpers,
-<code>&lt;PrivateImplementationDetails&gt;</code>, a struct nested in it, an anonymous type and
-<code>&lt;Module&gt;</code> are searched as the compiler generated them where
+<code>&lt;PrivateImplementationDetails&gt;</code>, a struct nested in it, an anonymous type and a
+<code>&lt;Module&gt;</code> that holds only what a compiler adds, as in a C# assembly, are searched
+as the compiler generated them where
 <code>type_name</code> names them, and in a search of the whole assembly only with
 <code>include_compiler_generated</code>, as any generated type is. A nested type the decompiler
 writes inside the type around it, such as a lambda's class, the class that caches the lambdas that
@@ -2360,6 +2692,25 @@ capture nothing, an iterator's or async method's state machine, or a C# 14 exten
 grouping class, has no lines of its own in the decompiled code, so naming it in
 <code>type_name</code> is an error that names the nearest type around it with lines of its own,
 whose search finds its contents.</p>
+<p>In an F# assembly, the decompiler writes the code F# moves out of a function as a member of
+its own. So the lines of a lambda, a closure, a sequence or object expression and an inner
+function F# lifted out are found without <code>include_compiler_generated</code>, under the member
+that holds them in the decompiled code, such as
+<code>FSharpCode.Shapes.viaLambda@45.Invoke(int)</code> in the test assembly
+<code>FSharpCode.dll</code>, while the rest of such a class, its declaration, constructors and
+fields, counts as generated. A task expression's lines are found under its state machine's
+<code>MoveNext</code>, such as <code>FSharpCode.Shapes.viaTask@57.MoveNext()</code>, and naming that
+state machine in <code>type_name</code> is no error, since the decompiler does not write it into
+the function.</p>
+<p>A C++/CLI library keeps the functions its code writes outside any class on
+<code>&lt;Module&gt;</code>. A search of the assembly finds their lines without
+<code>include_compiler_generated</code>, each under its function, such as
+<code>&lt;Module&gt;.Native.Values.Compute(int)</code>. The types in
+<code>&lt;CppImplementationDetails&gt;</code> and <code>&lt;CrtImplementationDetails&gt;</code>
+count as generated, so a search of the assembly or of one of these namespaces leaves them out
+unless the switch is set. Naming <code>&lt;Module&gt;</code> in <code>type_name</code> finds the
+lines of its functions and leaves out what the compiler and its runtime added there unless the
+switch is set.</p>
 <p><strong>The first search.</strong> A search decompiles the types of its scope that no earlier
 search decompiled, and keeps their text in the server's memory, so later searches of the assembly,
 in any scope, answer from that text. On a large assembly, the first search over everything takes
@@ -2452,7 +2803,11 @@ Each build looks the name up as <code>decompile</code> does: <code>.ctor</code> 
 name for a constructor, <code>get_X</code>, <code>set_X</code>, <code>add_X</code> or
 <code>remove_X</code> for an accessor, and a method's type parameters after its name,
 <code>Get&lt;T&gt;</code>; see <a href="#conv-member-lookup">member lookup</a>. Where A has the
-type and no member of the name, B is asked, so a member only B has is found.</dd>
+type and no member of the name, B is asked, so a member only B has is found. Through an
+interface, the lookup also finds a member a base interface declares, which the line naming it marks
+<code>[inherited from &lt;interface&gt;]</code>, as <code>decompile</code>'s comment does; a name two
+base interfaces declare that do not derive from one another is the error <code>decompile</code>
+gives.</dd>
 <dt><code>parameter_count</code> <span class="badge badge-optional">optional</span> <code>int</code></dt>
 <dd>Number of parameters, to select one overload. Needs <code>member_name</code>; if
 <code>parameter_types</code> is also given, the two must agree.</dd>
@@ -2593,17 +2948,57 @@ namespace, its enclosing classes and an array's number of dimensions, and a type
 by its position. So a changed signature is a removal and an addition, also where a parameter's
 class gave way to one of the same name in another namespace, while a renamed type parameter is a
 changed declaration. Lines that would read alike in the short form, or in which one short name
-would stand for two different classes, are written with every type's namespace:</p>
+would stand for two different classes, the member's own class among them, are written with every
+type's namespace:</p>
 <pre><code>3 member changes in BaseShift.Overloads.Replaced:
 - public int Hold(BaseShift.Overloads.Left.Token token)
 + public int Hold(BaseShift.Overloads.Right.Token token)
 ~ public T Pass&lt;T&gt;(T item) → public TItem Pass&lt;TItem&gt;(TItem item)</code></pre>
+<p>In the member changes of <code>BaseShift.Namesakes.Alpha.Badge</code>, a short
+<code>Badge</code> in <code>Merge</code> would read as the class itself, so its line reads
+<code>~ public void Merge(BaseShift.Namesakes.Beta.Badge other) → internal void
+Merge(BaseShift.Namesakes.Beta.Badge other)</code>, while <code>Twin</code>, which takes its own
+class, stays <code>~ public void Twin(Badge other) → internal void Twin(Badge other)</code>.</p>
 <p>Bodies are compared as IL with tokens resolved to names and file positions left out, so a
 method a rebuild leaves unchanged does not show as changed. The code the compiler generates for a
 method, such as its lambdas, local functions, iterator and async state machines, and the copy of
 its code Burst compiles, is compared as part of that method, with the numbers the compiler gives
 generated names by position set aside: a method added before others does not make them show as
 changed, and a change inside a lambda shows on the method that contains it.</p>
+<p>In an F# assembly, F# generates the code of a function's lambdas, closures, sequence, task and
+object expressions and inner functions apart from it, in classes and methods of their own. That
+code is compared as part of the function in the same way, so a changed lambda shows as a change of
+the function it was written in. F# names such a class or method after the line of the source, as
+<code>viaLambda@45</code> or <code>inner@51</code>, and the comparison sets that line aside: lines
+added above F# code make no function below show as changed, and no such class as removed and added
+unless <code>include_compiler_generated</code> lists them as they stand. Where a file has several
+classes of one name, F# adds a number after the line, as in <code>tag@121-1</code>, and counts them
+across the file; the comparison sets that number aside as well, so code added elsewhere in the file
+does not make a function whose class it renumbers show as changed. String literals are compared as
+they are, so a string that only looks like such a name, such as <code>"line@1"</code> changed to
+<code>"line@2"</code>, is a change. Here A is the test assembly <code>FSharpCode.dll</code>, and B
+a build of it whose source has two lines more near its top, a changed lambda in
+<code>viaChangedLambda</code>, and <code>"line@2"</code> for <code>"line@1"</code> in
+<code>viaText</code>. With <code>type_name</code> <code>FSharpCode.Shapes</code>, only those two
+functions show:</p>
+<pre><code>2 member changes in FSharpCode.Shapes:
+~ public static FSharpList&lt;int&gt; viaChangedLambda(FSharpList&lt;int&gt; xs)
+~ public static string viaText()</code></pre>
+<p>In a C++/CLI library, the functions and global variables written outside any class lie on the
+global type <code>&lt;Module&gt;</code>, which the comparison includes wherever it holds such code. A
+function there is no generated code of the methods that call it, so a changed function shows as a
+change of <code>&lt;Module&gt;</code>, <code>~ &lt;Module&gt; [bodies]</code>, and with
+<code>type_name</code> <code>&lt;Module&gt;</code> as a member change under its own name, such as
+<code>~ public static int Native.Values.Compute(int value)</code>, not as a change of each method
+that calls it. Where only one build's <code>&lt;Module&gt;</code> holds such code, as where one build
+is a library merged with others and the other is not, the two builds' <code>&lt;Module&gt;</code>
+are compared all the same, so it shows as changed, <code>~ &lt;Module&gt; [members]</code>, never as
+added or removed. What the compiler and its runtime add to <code>&lt;Module&gt;</code>, such as its
+static constructor, and the types in the namespaces <code>&lt;CppImplementationDetails&gt;</code>
+and <code>&lt;CrtImplementationDetails&gt;</code> are left out unless
+<code>include_compiler_generated</code> is set. A function in an anonymous namespace has a name that
+holds a hash, such as <code>?A0x1f2e3d4c</code>, which can differ between two builds; where it
+differs, the function shows as removed and added.</p>
 <p><strong>One member.</strong> With <code>member_name</code>, two bodies that differ come as a
 unified diff: the two paths, then a hunk for each run of changes under
 <code>@@ -start,count +start,count @@</code>, with <code>context</code> unchanged lines around it,
@@ -2637,8 +3032,8 @@ instruction shows as a change, as <code>-IL_001f: br.s IL_0026</code> and <code>
 IL_002c</code> do for <code>BaseShift.Diffs.Ledger.Route</code>. The code the compiler generated
 for the method follows its own body, each part under a line <code>// Generated: &lt;name&gt;</code>,
 and a hunk that starts inside such a part names it after its <code>@@</code>. There, the numbers
-the compiler gives such names by position read <code>#1</code>, <code>#2</code> in order of first
-appearance. A change inside a lambda of <code>InLambda</code> on
+the compiler gives such names by position, and the lines F# names them after, read
+<code>#1</code>, <code>#2</code> in order of first appearance. A change inside a lambda of <code>InLambda</code> on
 <code>BaseShift.Generated.ChangedInside</code>, with <code>format</code> <code>il</code>:</p>
 <pre><code>--- A: ...\BaseShift.dll
 +++ B: ...\BaseShift2.dll
@@ -2650,6 +3045,10 @@ appearance. A change inside a lambda of <code>InLambda</code> on
 +IL_0006: ldc.i4.3
  IL_0007: mul
  IL_0008: ret</code></pre>
+<p>In C#, the code F# generates apart from a function follows the function in the same way, each
+part after a line <code>// Generated: &lt;member&gt;</code>, as <code>decompile</code> shows it. The
+C# keeps the names as the decompiler writes them, F#'s source lines included, so where those lines
+moved, a diff in C# also marks the lines that name such code.</p>
 <p>A whole body is one call away: <code>decompile</code> on either build for its C#, or a
 <code>context</code> larger than the method for both bodies in one diff, each change marked.</p>
 <p>Two bodies the comparison finds equal get a verdict line alone, in either format, since a copy
@@ -2661,7 +3060,13 @@ neither build is no pair of equal bodies: the line ends <code>— neither assemb
 it: abstract in A, extern in B.</code>, with each build's reason, abstract, extern or provided by
 the runtime, where its metadata gives one. A method only one build has is the whole difference, so its
 code follows a line that says which build has it:
-<code>// BaseShift.Generated.Renumbered.Inserted(int) → long — only B has it.</code></p>
+<code>// BaseShift.Generated.Renumbered.Inserted(int) → long — only B has it.</code> A method of
+<code>System.Object</code> that another assembly defines counts as none of the type's own, so an
+override of <code>ToString</code>, <code>Equals</code> or <code>GetHashCode</code> that only one
+build declares is answered as only that build's, with its code: <code>//
+BaseShift.Modifiers.Point.ToString() → string — only B has it.</code> for a class that B makes a
+record. A name of <code>System.Object</code> that neither build declares is answered with the
+error that names <code>System.Object</code>'s file.</p>
 <p>Where the member's declaration changed, its two declarations come first, in a line of the
 member list's form, before the verdict, the diff or a constant's values, since none of them shows
 the declaration. For an accessor, the line is its property's or event's, which alone can show
@@ -2800,7 +3205,9 @@ analyze with kind 'extension_methods' and decompile, analyze and compare with me
 <li><code>member_name</code> names a field, or a property or event both builds have:
 <code>... is a field, which has no body; ...</code> or <code>... is a property; compare its
 accessors, ...</code>, described above under fields, properties and events.</li>
-<li>Neither build has a member of the name, or the overload lookup fails: the messages of
+<li>Neither build has a member of the name, the overload lookup fails, two base interfaces that do
+not derive from one another declare the name, or the name means a member of
+<code>System.Object</code> that neither build declares: the messages of
 <a href="#tool-decompile"><code>decompile</code></a>, from A unless only B has the type or a member
 of the name; with a hint, from A whenever A has the type.</li>
 </ul>
@@ -2850,11 +3257,15 @@ links or junctions: ...</code>.</p>
 <p>The path is inside a root but names no file, or no path was given. Check the spelling and that
 the build actually produced the assembly.</p>
 
-<h4><code>MetadataFileNotSupportedException: PE file does not contain any managed metadata.</code>, <code>BadImageFormatException: Unknown file format.</code> or <code>InvalidOperationException: Failed to load type system from ...</code></h4>
-<p>The file is not a .NET assembly: the first is a native DLL or executable, the second a file
-that is no Windows executable at all, and the third a file that holds .NET metadata but no
-assembly, such as a program database (<code>.pdb</code>). ILens reads compiled .NET assemblies
-only.</p>
+<h4><code>&lt;path&gt; is not a .NET assembly: it holds no .NET metadata, as a native library does.</code>, <code>&lt;path&gt; is not a .NET assembly ILens can read: Unknown file format.</code> or <code>&lt;path&gt; is not a .NET assembly: it holds metadata alone, as a program database does.</code></h4>
+<p>The file is not a .NET assembly: the first message comes for a native DLL or executable, the
+second for a file that is no Windows executable at all, with the reason of the library that reads
+it after the colon, and the third for a file that holds .NET metadata but no assembly, such as a
+program database (<code>.pdb</code>). ILens reads compiled .NET assemblies only. A single-file
+application, which bundles its assemblies into its program file, and a NuGet package
+(<code>.nupkg</code>) end in <code>InvalidOperationException: Failed to load type system from
+&lt;path&gt;.</code> instead, since ILens reads the assembly files themselves, not a file that
+bundles them.</p>
 
 <h4><code>Assembly is N MB, which exceeds the M MB total memory budget on its own: ... Raise the budget with --max-total-size &lt;MB&gt;.</code></h4>
 <p>ILens holds an assembly's whole image in memory while it is open, so a file larger than the
@@ -2870,7 +3281,9 @@ file names; ask again once the program lets go of it, and the next call reads th
 <p>An argument name the tool does not declare, often a parameter name from an older ILens
 release. Most filters are optional, so a silently dropped filter would return an unfiltered
 result that looks like an answer; the call is rejected instead. The message lists the valid
-names.</p>
+names; for a tool that takes no arguments, it ends <code>It takes no arguments.</code> in place of
+the list, as in <code>Unknown argument 'verbose' for tool 'list_allowed_roots'. It takes no
+arguments.</code></p>
 
 <h4><code>Invalid value ... for argument '...'. ...</code> or <code>Missing required argument '...'.</code></h4>
 <p>A value the parameter does not take, such as a <code>kind</code> that <code>analyze</code>
@@ -2917,7 +3330,7 @@ names no assembly reads <code>... is not defined in this assembly, which only
 references it.</code> Where the assembly gives the name only to generic types of its own, the
 message names them, since you may have meant one, as in the test assembly
 <code>ExternalUser.dll</code>:</p>
-<pre><code>Error: ArgumentException: ExternalLib.Namesakes.Marker is not defined in this assembly; it comes from ExternalLib, Version=1.0.0.0. This assembly defines ExternalLib.Namesakes.Marker&lt;&gt;, ExternalLib.Namesakes.Marker&lt;,&gt;.</code></pre>
+<pre><code>Error: ArgumentException: ExternalLib.Namesakes.Marker is not defined in this assembly; it comes from ExternalLib, Version=1.0.0.0. This assembly defines ExternalLib.Namesakes.Marker&lt;,&gt;, ExternalLib.Namesakes.Marker&lt;&gt;.</code></pre>
 
 <h4><code>Type name '...' matches N types: ... Name one as listed.</code></h4>
 <p>A name written without arity matches several generic types and no type without type
@@ -2944,9 +3357,14 @@ one of the named questions for the extension methods that apply to such an array
 case-sensitively.</p>
 
 <h4><code>Member '...' not found on ..., its base types, or as an extension method.</code></h4>
-<p>The name is not on the type, its base classes or among the extension methods that apply.
-<code>list_members</code> lists what the type has; an accessor is named with its prefix,
-<code>get_Count</code>, and a constructor <code>.ctor</code> or by the type's name. With an
+<p>The name is on none of the levels searched: the type, its base classes or, for an interface,
+its base interfaces, then <code>System.Object</code> where ILens read every one of those, and the
+extension methods that apply. A member of <code>System.Object</code>, such as <code>ToString</code>
+on a class that does not override it, gets the error <code>... inherits ... from a base class this
+assembly does not define</code> below instead. <code>list_members</code> lists what the type has;
+an accessor is named with its prefix, <code>get_Count</code>, and a constructor <code>.ctor</code>
+or by the type's name. A constructor is looked for on the type alone, so for <code>.ctor</code>
+or <code>.cctor</code> the message names the type alone: <code>Member '.ctor' not found on &lt;type&gt;.</code> With an
 overload hint, and for <code>analyze</code>'s <code>call_sites</code>, which looks for a method,
 the message begins <code>Method '...'</code>. Where a usual name does not apply, the message
 ends with what does:
@@ -2967,15 +3385,29 @@ and ends with the class and the reason, as in <code>ExternalUser.dll</code> with
 <pre><code>Error: ArgumentException: Member 'Level' not found on ExternalUser.Inherited.Probe, the base types ILens could load, or as an extension method; ExternalLib.Inherited.Sensor and its base types were not searched, since ILens could not load ExternalLib, Version=1.0.0.0.</code></pre>
 <p>The three reasons and their remedies are under
 <a href="#conv-other-assemblies">Types from other assemblies</a>; once the class can be read, the
-search goes on into it. Through an array type the message reads <code>Member '...' not found on
-System.Byte[]: no public instance member of System.Array or System.Object and no extension method
-of this assembly that applies to it has that name.</code>, with <code>; what ... derives from was
+search goes on into it. Where several base interfaces another assembly defines could not be read,
+the clause names them all: <code>...; ExternalLib.Inherited.IFront, ExternalLib.Inherited.IBack
+and their base types were not searched, since ...</code>. Through an array type the message
+reads <code>Member '...' not found on System.Byte[]: no public instance member of System.Array or
+System.Object and no extension method of this assembly that applies to it has that name.</code>,
+with <code>; what ... derives from was
 not read, since ...</code> where the element's class could not be read.</p>
 
 <h4><code>... inherits ... from a base class this assembly does not define; ... comes from ...</code></h4>
-<p>The member is declared on a base class another assembly defines, so the inspected assembly
-holds no code for it. The message names the file that does: call <code>decompile</code>,
-<code>analyze</code> or <code>compare</code> on that file to read the member. A member the type's
+<p>The member is declared on a base type another assembly defines, so the inspected assembly
+holds no code for it. That includes <code>System.Object</code>, whose members every type has, such
+as <code>ToString</code> on a class that does not override it. The message names the file that
+holds the member: call <code>decompile</code>, <code>analyze</code> or <code>compare</code> on that
+file to read it. It reads <code>from a base interface</code> for a member of another library's base
+interface, and <code>from a base type</code> for a member of <code>System.Object</code> asked for
+through an interface. Where the type implements a member of the name explicitly, the message ends
+by naming that implementation, <code>...; &lt;type&gt; implements &lt;full name&gt;(&lt;parameter
+types&gt;) explicitly, which the full name reaches.</code>, and that full name without its
+parameter list reaches it as <code>member_name</code>. Asked of <code>CallShapes.dll</code> for
+<code>GetHashCode</code> on <code>CallShapes.ObjectNames.Tally</code>, which implements it only
+explicitly, for an interface, the message ends <code>...; CallShapes.ObjectNames.Tally implements
+System.Collections.Generic.IEqualityComparer&lt;CallShapes.ObjectNames.Tally&gt;.GetHashCode(Tally)
+explicitly, which the full name reaches.</code> A member the type's
 code cannot reach, a private one or an internal one its library does not grant this assembly, is
 passed over as C# passes over it, so an extension method of the name answers in its place; for
 such a member the error stands only where nothing else answers to the name.</p>
@@ -2999,6 +3431,18 @@ was given and nothing satisfies it. The message lists every method of that name 
 inheritance chain, so the right hint is usually visible in the error itself, and a confirmed "no
 such overload" is often the answer that was being sought.</p>
 
+<h4><code>No overload of '...' through ... matches ... Available: ...</code></h4>
+<p>Asked through a type another assembly defines, the overload hint fits none of the type's methods
+of the name, nor any extension method the inspected assembly declares for the type. The message
+names them all, so pick one or pass the hint that fits it. It comes only where ILens read the
+type's library; without the library, the error names where the type comes from, since the methods
+the inspected assembly uses may not be all of the type's. Asked of the test assembly
+<code>ExternalUser.dll</code>, with the folder of <code>ExternalLib.dll</code> as an allow-root, for
+<code>Pour</code> on <code>ExternalLib.Extended.Kettle</code> with
+<code>parameter_types</code> <code>["string"]</code>, which fits neither method, since a hint names
+an extension method's parameters with its receiver:</p>
+<pre><code>Error: ArgumentException: No overload of 'Pour' through ExternalLib.Extended.Kettle matches parameter types (string). Available: ExternalLib.Extended.Kettle.Pour(int), ExternalUser.Extended.KettleExtensions.Pour(Kettle, string).</code></pre>
+
 <h4><code>Property '...' on ... has N overloads — ...</code></h4>
 <p>The name is shared by several indexers, which C# names alike. Name the accessor of the one
 meant instead, <code>get_Item</code> or <code>set_Item</code>, with <code>parameter_types</code>;
@@ -3020,6 +3464,16 @@ metadata produces. Names that classes at different levels of the inheritance cha
 different kinds do not trigger it: the member of the most derived class that declares the name
 answers. Pass an overload hint if the method is meant. An ordinary event does not trigger this
 either: the field the compiler keeps its subscribers in is recognized as part of the event.</p>
+
+<h4><code>Member '...' on ... is ambiguous, as C# finds it: base interfaces that do not derive from one another declare ... Ask for it through the interface that declares the one meant.</code></h4>
+<p>Two base interfaces of the interface asked through declare the name, and neither derives from
+the other, so C# finds the name ambiguous. Ask through the base interface that declares the member
+meant. <code>analyze</code> through an interface another assembly defines gives the message as
+well. Where the members are methods alone, the message is the overload error
+<code>'...' on ... has N matching overloads</code> instead, which an overload hint settles, unless
+the methods take the same parameters and return the same type, which no hint tells apart, so that
+the message is this one. Asked of the test assembly <code>InterfaceShapes.dll</code>:</p>
+<pre><code>Error: ArgumentException: Member 'Value' on InterfaceShapes.BaseInterfaces.IBoth is ambiguous, as C# finds it: base interfaces that do not derive from one another declare InterfaceShapes.BaseInterfaces.ILeft.Value, InterfaceShapes.BaseInterfaces.IRight.Value. Ask for it through the interface that declares the one meant.</code></pre>
 
 <h4><code>parameter_count (N) contradicts parameter_types.Length (M).</code></h4>
 <p>Both overload hints were given and disagree on the number of parameters. Pass one of them, or
@@ -3197,7 +3651,7 @@ instructions.</p>
 
 <h2 id="colophon">Version, source, license</h2>
 
-<p>This guide documents <strong>ILens 13</strong>. Source and issue tracker:
+<p>This guide documents <strong>ILens 14</strong>. Source and issue tracker:
 <a href="https://github.com/tadis174/ILens">github.com/tadis174/ILens</a>.</p>
 
 <p>ILens is released under the MIT License; the full text ships as <code>LICENSE</code> beside

@@ -70,6 +70,29 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
     }
 
     /// <summary>
+    /// The libraries <paramref name="rows"/>, member reference rows of
+    /// <paramref name="referencing"/> a method was read from (<see cref="CallRows"/>), name for
+    /// <paramref name="type"/>, each as <paramref name="loaded"/> holds it, apart: those the type
+    /// system does not find the class through, and whether it finds it through any. Null where no
+    /// row names an assembly for the class. A method the type system put on a class of the same
+    /// name from another library, because the library its call names was not found, gets that
+    /// library here.
+    /// </summary>
+    public static (IReadOnlyList<UnreadLibrary> Unread, bool Found)? OfCalls(ICompilation loaded,
+        MetadataFile referencing, FullTypeName type, IEnumerable<MemberReferenceHandle> rows)
+    {
+        var followed = rows
+            .Select(row => SymbolResolver.AssemblyReferencedBy(referencing.Metadata, row, type))
+            .OfType<(string Name, Version Version)>()
+            .Distinct()
+            .Select(assembly => Follow(loaded, assembly.Name, assembly.Version, type))
+            .ToList();
+        return followed.Count == 0
+            ? null
+            : (followed.OfType<UnreadLibrary>().Distinct().ToList(), followed.Any(library => library is null));
+    }
+
+    /// <summary>
     /// Why the classes of <paramref name="unread"/> were not read, as an answer says it after
     /// what it left out for want of them. Each class comes with the libraries its references
     /// name; a class without any is one no reference row attributes to an assembly.

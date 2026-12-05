@@ -24,15 +24,15 @@ public static class AnalyzeTool
         "but the decompiled C# does not show is reported, not dropped.\n" +
         "uses lists members and the types code names outright, not those of locals or signatures; " +
         "used_by on a type is the full test.\n" +
-        "used_by / read_by / assigned_by / uses on a property route to its accessors — read_by to " +
-        "the getter, assigned_by to the setter, used_by to both, and uses to both for the " +
-        "outgoing direction (what the accessor bodies call). used_by on an event covers its add, " +
-        "remove, and invoke accessors plus, for a field-like event, the field holding the " +
-        "subscriber list — so raise sites are reported and not just subscribers. The result " +
-        "header names what was consulted. read_by on a write-only property, or assigned_by on a " +
-        "read-only one, errors rather than returning an empty result.\n" +
-        "applied_to requires an Attribute-derived type — it errors on a non-attribute type. " +
-        "implemented_by requires an interface or a member of one — it errors otherwise.\n" +
+        "On a property, read_by asks who calls the getter, assigned_by the setter, used_by both, " +
+        "and uses what both call; used_by on an event covers its add, remove and invoke accessors. " +
+        "read_by, assigned_by and used_by on an auto-property also count code reading or writing its " +
+        "backing field, as used_by on a field-like event does its subscriber list, so raise sites are " +
+        "reported; uses on a method names such a field as its property or event. The result header " +
+        "names what was consulted. read_by on a write-only property, or assigned_by on a read-only one without a " +
+        "backing field, errors rather than returning an empty result.\n" +
+        "applied_to requires an attribute type and implemented_by an interface or a member of " +
+        "one; each errors otherwise.\n" +
         "A type defined in another assembly is answered from this assembly's references to it: " +
         "every Type kind, and used_by / read_by / assigned_by on a member, named on the type that " +
         "declares it. applied_to then cannot check for an attribute, and implemented_by errors only " +
@@ -162,9 +162,11 @@ public static class AnalyzeTool
 
         // An answer that read the code of every method of the assembly ends with the line naming
         // those whose code breaks off, since it read nothing past the break. uses reads the code
-        // of the method's own parts and names those in Answer.
+        // of the method's own parts and names those in Answer. call_sites names the code F#
+        // generated apart from its function as the member that holds it, as its lines do.
         string WithBodiesNotRead(string answer) =>
-            AnalysisDispatch.ReadsCode(kind) && kind != AnalysisKind.Uses && host.NotCheckedBrokenBodies() is { } notRead
+            AnalysisDispatch.ReadsCode(kind) && kind != AnalysisKind.Uses
+                && host.NotCheckedBrokenBodies(shownApartAsIs: kind == AnalysisKind.CallSites) is { } notRead
                 ? answer + "\n" + notRead
                 : answer;
     }
@@ -311,11 +313,15 @@ public static class AnalyzeTool
             notChecked = NotCheckedKeywords(host, results, include_compiler_generated);
 
         // The header names the member asked about in full where another member of its name would
-        // read alike, since it is all that shows which member the answer is about.
+        // read alike, since it is all that shows which member the answer is about, and where a
+        // short name in its line would stand for two classes.
         var display = symbol is IMember asked
             ? ReferenceFormatter.NameAmong(asked, namesakes(asked), (m, full) => ReferenceFormatter.FormatSymbol(m, full))
             : ReferenceFormatter.FormatSymbol(symbol);
+        // Code sets a property without a setter only through its backing field, which no interface
+        // member it implements and no declaration it overrides reaches.
         IReadOnlyList<string> reachedThrough = AnalysisDispatch.AsksWhoUses(kind) && symbol is IMember member
+            && !(kind == AnalysisKind.AssignedBy && symbol is IProperty { Setter: null })
             ? UsageRoutes.For(host, member, listsCalls: false)
             : [];
 
@@ -346,7 +352,8 @@ public static class AnalyzeTool
     /// The answer to <paramref name="kind"/> about <paramref name="subject"/>: a header counting
     /// the results in the kind's own words ("12 users of X.Y():"), then one result per line,
     /// sorted. Results that print alike are one line, and the count is of lines; results that
-    /// would print alike and are different members are written in full
+    /// would print alike and are different members are written in full, and so is a result in
+    /// whose line a short name would stand for two classes
     /// (<see cref="ReferenceFormatter.NamesFor"/>). What the
     /// compiler generated is left out unless <paramref name="includeCompilerGenerated"/>, and
     /// an answer left empty by that alone has the line from <see cref="GeneratedNotShown"/>
@@ -668,44 +675,89 @@ public static class AnalyzeTool
     /// <summary>
     /// The lines an answer ends with for the methods it names whose parameters are written
     /// <c>ref</c> for want of a keyword (<see cref="ParameterPassing.KeywordIsUnknown"/>), or
-    /// null when it names none: one line for the types of each library that were not read,
-    /// naming the types those methods are called on and why they were not read
-    /// (<see cref="UnreadLibrary"/>), and one for each type that was read and does not declare
+    /// null when it names none: one line for the classes of each set of libraries that were not
+    /// read, naming the classes those methods are called on and why they were not read
+    /// (<see cref="UnreadLibrary"/>), and one for each class that was read and does not declare
     /// the method as called, as a library of another version does. The methods are those an
     /// answer to what a method uses lists, or the method of another assembly's type that an
-    /// answer's header names.
+    /// answer's header names. Two classes of one name from two libraries can each get a line, one
+    /// not read and one read without the method, and so can one class whose method its calls name
+    /// through two such libraries; the libraries a class was not read through share its one line.
     /// </summary>
     private static string NotCheckedKeywords(AssemblyHost host, IReadOnlyList<ISymbol> results,
         bool includeCompilerGenerated)
     {
-        var types = results
+        var classes = results
             .Where(result => includeCompilerGenerated || !IsCompilerGenerated(result))
             .Select(result => result is MethodUseScanner.CompilerUse use ? use.Symbol : result)
             .OfType<IMethod>()
             .Where(method => method.Parameters.Any(parameter => ParameterPassing.Of(parameter).KeywordIsUnknown))
-            .Select(method => (method.DeclaringType as ParameterizedType)?.GenericType ?? method.DeclaringType)
-            .Select(type => (Name: ReferenceFormatter.FormatTypeName(type), Type: type))
-            .DistinctBy(type => type.Name)
-            .OrderBy(type => type.Name, StringComparer.Ordinal)
+            .SelectMany(method => ClassesOfUncheckedMethod(host, method))
+            .OrderBy(found => found.Name, StringComparer.Ordinal)
             .ToList();
-        if (types.Count == 0)
+        if (classes.Count == 0)
             return null;
 
-        var notRead = types
-            .Where(type => type.Type.GetDefinition() is null)
-            .Select(type => (type.Name, Libraries: ReferenceFormatter.FullTypeNameOf(type.Type) is { } name
-                ? host.UnreadLibrariesOf(name)
-                : []))
-            .GroupBy(type => type.Libraries, SameLibraries)
-            .Select(library => Line(library.Select(type => type.Name).ToList(),
-                UnreadLibrary.Reason(library.Select(type => (type.Name, type.Libraries)))));
-        var loaded = types
-            .Where(type => type.Type.GetDefinition() is not null)
-            .Select(type => Line([type.Name], $"{type.Name} as loaded declares no such method"));
+        var notRead = classes
+            .Where(found => !found.Read)
+            .GroupBy(found => found.Name)
+            .Select(named => (Name: named.Key, Libraries: (IReadOnlyList<UnreadLibrary>)named
+                .SelectMany(found => found.Libraries).Distinct().ToList()))
+            .GroupBy(found => found.Libraries, SameLibraries)
+            .Select(library => Line(library.Select(found => found.Name).ToList(),
+                UnreadLibrary.Reason(library.Select(found => (found.Name, found.Libraries)))));
+        var loaded = classes
+            .Where(found => found.Read)
+            .Select(found => found.Name)
+            .Distinct()
+            .Select(name => Line([name], $"{name} as loaded declares no such method"));
         return string.Join("\n", notRead.Concat(loaded));
 
         static string Line(IReadOnlyList<string> on, string reason) =>
             $"Not checked: whether ref on a method of {string.Join(", ", on)} is out, in or ref readonly; {reason}";
+    }
+
+    /// <summary>
+    /// The class of <paramref name="method"/>, a method whose keyword is unknown, as its lines in
+    /// <see cref="NotCheckedKeywords"/> name it, once for each reason: not read, with the
+    /// libraries that explain why, and read without the method. The member reference rows the
+    /// method was read from decide (<see cref="AssemblyHost.LibrariesOfCalls"/>): the type system
+    /// resolves a class whose library it did not find in every loaded module, so the method can
+    /// stand on a class of the same name from a library that was read, and a method read from rows
+    /// of two libraries, one that holds the class and one that does not, gets both reasons.
+    /// Without rows that name an assembly for the class, as for a call whose row names its class
+    /// through no assembly, which no test writes, a class counts as read only where a library
+    /// defines it, not where it is a stand-in the decompiler adds for a core type no library
+    /// defines.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: TypeProvider.GetTypeFromReference
+    /// takes a class whose library was not found from any loaded module that defines a class of its
+    /// name; MetadataModule.CreateFakeMethod makes the method for a call its class does not declare
+    /// without the token of the call's member reference; and the type system stands in for a core
+    /// type no loaded file defines with a class whose module is no MetadataModule. The cases:
+    /// Uses_GivesEachOfTwoClassesOfOneNameItsOwnReason and
+    /// Uses_NamesTheLibraryNotFound_WhenAnotherLibraryHasAClassOfTheSameName in ByReferenceUseTests
+    /// for the first two; for the stand-in, none: Uses_NamesTheLibraryNotFound_ForAClassTheDecompilerStandsIn
+    /// meets one, but its call's row names a library, which decides first.
+    /// </remarks>
+    private static IEnumerable<(string Name, bool Read, IReadOnlyList<UnreadLibrary> Libraries)> ClassesOfUncheckedMethod(
+        AssemblyHost host, IMethod method)
+    {
+        var type = (method.DeclaringType as ParameterizedType)?.GenericType ?? method.DeclaringType;
+        var name = ReferenceFormatter.FormatTypeName(type);
+        var fullName = ReferenceFormatter.FullTypeNameOf(type);
+        if (fullName is { } named && host.LibrariesOfCalls(named, method) is { } calls)
+        {
+            if (calls.Unread.Count > 0)
+                yield return (name, false, calls.Unread);
+            if (calls.Found)
+                yield return (name, true, []);
+        }
+        else if (type.GetDefinition() is { ParentModule: MetadataModule })
+            yield return (name, true, []);
+        else
+            yield return (name, false, fullName is { } typeName ? host.UnreadLibrariesOf(typeName) : []);
     }
 
     /// <summary>Lists of libraries that name the same libraries in the same state.</summary>
@@ -730,8 +782,16 @@ public static class AnalyzeTool
     ///
     /// Both directions are answered through the accessors, which is where the bodies live and
     /// what call sites actually reference, plus for a field-like event the field holding its
-    /// subscriber list. That is the same substitution a decompiler makes when it presents a
-    /// property or an event. <c>OverriddenBy</c> and <c>ImplementedBy</c> are left alone:
+    /// subscriber list, and for the incoming kinds on a property whose accessors a compiler wrote
+    /// the field holding its value, which code outside the accessors reads and writes where C#
+    /// writes the property: in a constructor that sets a get-only one and in an initializer, where
+    /// VB code names the field, and wherever F# source names a <c>member val</c>, a record's or a
+    /// union case's field or a module value
+    /// (<see cref="CompilerGeneratedFilter.BackingFieldOf(IProperty)"/>). For C# and VB, and for a
+    /// union case's field named <c>_x</c>, that is the same substitution a decompiler makes when it
+    /// presents a property or an event; it writes F#'s other fields by their names (read in
+    /// <see cref="CompilerGeneratedFilter.IsBackingFieldOf(IField, IProperty)"/>).
+    /// <c>OverriddenBy</c> and <c>ImplementedBy</c> are left alone:
     /// <see cref="AssemblyHost.FindOverrides"/> answers the first for a property or an event
     /// as it stands, and <see cref="AssemblyHost.FindImplementations"/> the second.
     /// </remarks>
@@ -739,18 +799,32 @@ public static class AnalyzeTool
     {
         if (symbol is IProperty property)
         {
+            // The accessors' own reads and writes of the backing field come back as the
+            // property, which SyntheticRoute.Run drops from its own results.
+            var backingField = CompilerGeneratedFilter.BackingFieldOf(property);
             return kind switch
             {
-                AnalysisKind.ReadBy => Route(property, AnalysisKind.UsedBy,
-                    [RequireAccessor(property.Getter, property, kind, "getter", "write-only")]),
-                AnalysisKind.AssignedBy => Route(property, AnalysisKind.UsedBy,
-                    [RequireAccessor(property.Setter, property, kind, "setter", "read-only")]),
-                // These two reach the accessors unchanged, unlike the pair above, which are
+                // Who reads a write-only property stays the error, also where a backing field
+                // remains beside the setter, as in a library that holds a setter and its field
+                // without a getter, or where the setter alone writes the field keyword: outside
+                // the accessors only VB code can read such a field, by its name, and used_by, to
+                // which the error points, lists it.
+                AnalysisKind.ReadBy => WithField(property, AnalysisKind.UsedBy,
+                    RequireAccessor(property.Getter, answeredByField: false, property, kind, "getter", "write-only"),
+                    backingField, [AnalysisKind.ReadBy], BackingFieldVia),
+                AnalysisKind.AssignedBy => WithField(property, AnalysisKind.UsedBy,
+                    RequireAccessor(property.Setter, answeredByField: backingField is not null, property, kind,
+                        "setter", "read-only"),
+                    backingField, [AnalysisKind.AssignedBy], BackingFieldVia),
+                // UsedBy and Uses reach the accessors unchanged, unlike the pair above, which are
                 // read and assign questions an accessor can only answer as "who calls me?".
+                AnalysisKind.UsedBy => WithField(property, kind,
+                    DeclaredAccessors(property, property.Getter, property.Setter),
+                    backingField, [AnalysisKind.ReadBy, AnalysisKind.AssignedBy], BackingFieldVia),
                 // Uses is the one outgoing direction: "what does this property call?" is
                 // "what do its accessors call?". An abstract or interface accessor has no
                 // body to read and contributes nothing, which is the honest answer for one.
-                AnalysisKind.UsedBy or AnalysisKind.Uses => Route(property, kind,
+                AnalysisKind.Uses => Route(property, kind,
                     DeclaredAccessors(property, property.Getter, property.Setter)),
                 _ => null,
             };
@@ -765,22 +839,16 @@ public static class AnalyzeTool
         // so the answer would be the compiler's own subscriber-list bookkeeping — noise, not a
         // fact about the code anyone wrote.
         if (symbol is IEvent evt && kind == AnalysisKind.UsedBy)
-        {
-            var accessors = DeclaredAccessors(
-                evt, evt.AddAccessor, evt.RemoveAccessor, evt.InvokeAccessor);
-            var backingField = CompilerGeneratedFilter.BackingFieldOf(evt);
-            if (backingField is null)
-                return Route(evt, AnalysisKind.UsedBy, accessors);
-
-            return new SyntheticRoute(evt,
-                [.. accessors.Select(a => ((ISymbol)a, AnalysisKind.UsedBy)),
-                 (backingField, AnalysisKind.ReadBy),
-                 (backingField, AnalysisKind.AssignedBy)],
-                [.. accessors.Select(a => a.Name), "the subscriber list"]);
-        }
+            return WithField(evt, AnalysisKind.UsedBy,
+                DeclaredAccessors(evt, evt.AddAccessor, evt.RemoveAccessor, evt.InvokeAccessor),
+                CompilerGeneratedFilter.BackingFieldOf(evt), [AnalysisKind.ReadBy, AnalysisKind.AssignedBy],
+                "the subscriber list");
 
         return null;
     }
+
+    /// <summary>How the header names a property's backing field among what was consulted.</summary>
+    private const string BackingFieldVia = "the backing field";
 
     /// <summary>
     /// A route that asks one question of each accessor and nothing else. The question is not
@@ -794,14 +862,31 @@ public static class AnalyzeTool
             [.. accessors.Select(a => a.Name)]);
 
     /// <summary>
-    /// The accessor a read or assign question resolves to, or an error naming why the
-    /// property cannot answer it. A read-only property is never assigned and a write-only
-    /// one is never read, so an empty answer would be true but unreadable — indistinguishable
-    /// from a property that simply has no call sites, which is the opposite conclusion.
+    /// <see cref="Route"/>, and where the member keeps what it holds in a field the compiler
+    /// added, <paramref name="field"/>, each of <paramref name="fieldQuestions"/> asked of that
+    /// field, which the header names as <paramref name="fieldVia"/>.
     /// </summary>
-    private static IMethod RequireAccessor(IMethod accessor, IProperty property,
+    private static SyntheticRoute WithField(ISymbol subject, AnalysisKind question, IReadOnlyList<IMethod> accessors,
+        IField field, IReadOnlyList<AnalysisKind> fieldQuestions, string fieldVia) =>
+        field is null
+            ? Route(subject, question, accessors)
+            : new SyntheticRoute(subject,
+                [.. accessors.Select(a => ((ISymbol)a, question)), .. fieldQuestions.Select(q => ((ISymbol)field, q))],
+                [.. accessors.Select(a => a.Name), fieldVia]);
+
+    /// <summary>
+    /// The accessor a read or assign question resolves to, none where the property's backing
+    /// field answers it alone (<paramref name="answeredByField"/>), as it does who sets a
+    /// get-only auto-property, or an error naming why the property cannot answer it. A read-only
+    /// property without such a field is never assigned and a write-only one is never read, so
+    /// an empty answer would be true but unreadable — indistinguishable from a property that
+    /// simply has no call sites, which is the opposite conclusion.
+    /// </summary>
+    private static IReadOnlyList<IMethod> RequireAccessor(IMethod accessor, bool answeredByField, IProperty property,
         AnalysisKind kind, string role, string shape) =>
-        accessor ?? throw new ArgumentException(
+        accessor is not null ? [accessor]
+        : answeredByField ? []
+        : throw new ArgumentException(
             $"Analysis kind '{kind.ToSchemaName()}' on a property resolves to its {role}, and " +
             $"{ReferenceFormatter.FormatSymbol(property)} is {shape}. " +
             "Use kind 'used_by' for every call site of the property.");
@@ -947,9 +1032,9 @@ public static class AnalyzeTool
                 "assembly does not define: an override or implementation here leaves no reference to " +
                 "the member it overrides or implements.");
 
-        var (display, answer, fieldAnswer, missing, undecidedSets, notInherited, named) = host.ScanReferences<
+        var (display, answer, fieldAnswer, missing, undecidedSets, notInherited, named, namesType) = host.ScanReferences<
             (string, IReadOnlyList<ISymbol>, IReadOnlyList<FieldAccessScanner.Access>, string,
-            IReadOnlyList<AttributeCarriers.Undecided>, string, IMethod)>(type, scan =>
+            IReadOnlyList<AttributeCarriers.Undecided>, string, IMethod, bool)>(type, scan =>
         {
             var members = scan.ReferencedMembers();
             var setByName = scan.SetByName.Members();
@@ -959,10 +1044,14 @@ public static class AnalyzeTool
             // question about who writes or uses one of them is about attributes.
             var asksWhoSets = kind is AnalysisKind.AssignedBy or AnalysisKind.UsedBy;
             if (member == null)
+            {
+                // Whether the assembly names the type anywhere, which the answer says where it does not.
+                var namesType = members.Count > 0 || setByName.Count > 0 || scan.IsReferenced || scan.UsedBy().Count > 0;
                 return ($"{type.Display}.{member_name}", null, null,
-                    DescribeMissingMember(host.Resolver, scan, members, setByName, type, member_name), [],
+                    DescribeMissingMember(host.Resolver, namesType, members, setByName, type, member_name), [],
                     asksWhoSets ? NotCheckedInherited(scan, type, member_name, SetterPropertyOf(member_name)) : null,
-                    null);
+                    null, namesType);
+            }
 
             ValidateKind(kind, member.Category);
             IReadOnlyList<ISymbol> carriers = [];
@@ -977,11 +1066,12 @@ public static class AnalyzeTool
                 return (member.Display, null,
                     [.. scan.AccessesOf(member.Parts, AccessKindOf(kind).Value),
                      .. carriers.Select(carrier => new FieldAccessScanner.Access(carrier, null))],
-                    null, open, notRead, null);
-            // The header names the method by its first row, a setter only attributes use by none.
+                    null, open, notRead, null, true);
+            // The header names the method as the record of calls reads its rows (CallRows), a
+            // setter only attributes use by none.
             if (member.Category == SymbolCategory.Method)
                 return (member.Display, [.. scan.CallersOf(member.Parts), .. scan.CarriersOf(member.Parts), .. carriers],
-                    null, null, open, notRead, member.Parts.FirstOrDefault()?.Called);
+                    null, null, open, notRead, member.Parts.FirstOrDefault()?.Called, true);
 
             // A property or event is used through its accessors, as for a type the assembly
             // defines; only the accessors this assembly references can be asked about.
@@ -992,12 +1082,19 @@ public static class AnalyzeTool
                 _ => member.Parts,
             };
             var via = accessors.Count == 0 ? "" : $" (via {string.Join(", ", accessors.Select(a => a.Name).Distinct())})";
-            return (member.Display + via, [.. scan.CallersOf(accessors), .. carriers], null, null, open, notRead, null);
+            return (member.Display + via, [.. scan.CallersOf(accessors), .. carriers], null, null, open, notRead, null, true);
         });
         var trailing = notInherited is null ? "" : "\n" + notInherited;
 
         if (missing is not null)
         {
+            // A member the type inherits is named in the code by the base type that declares it,
+            // as C# compiles a use of it, so it is answered through that type, where the assembly
+            // names the type asked about: where it does not, none of its code uses the type, as
+            // the answer says.
+            if (namesType && host.Resolver.DeclaringBaseThrough(type, member_name, hint) is { } declaring)
+                return AnalyzeExternal(host, declaring, kind, member_name, hint, include_compiler_generated, limit);
+
             // A hint names a method, which is never a constant.
             if (hint.IsGiven)
                 return FormatEmptyAnswer(kind, display, missing) + trailing;
@@ -1197,17 +1294,22 @@ public static class AnalyzeTool
             members.Where(m => !m.IsField && m.Name == accessorName);
         AttributeArgumentReader.NamedArgument? SetByName(bool isField, string memberName) =>
             setByName.Contains(new(isField, memberName)) ? new(isField, memberName) : null;
-        // The header names the method in full where another method of its name would read alike.
+        // The header names the method in full where another method of its name would read alike,
+        // or where a short name in its line, its class included, would stand for two classes.
         ReferencedMemberGroup Method(TypeUsageScanner.ReferencedMember method) =>
             new(SymbolCategory.Method,
-                $"{typeDisplay}.{ReferenceFormatter.NameAmong(method, namesakes, (m, full) => Signature(m, full))}",
+                $"{typeDisplay}.{ReferenceFormatter.NameAmong(method, namesakes, (m, full) => Signature(m, full), Names)}",
                 [method], setterSet);
         string List(IReadOnlyList<TypeUsageScanner.ReferencedMember> overloads)
         {
             var line = ReferenceFormatter.Distinguishing(overloads,
-                m => $"{typeDisplay}.{Signature(m, full: false)}", m => $"{typeDisplay}.{Signature(m, full: true)}");
+                m => $"{typeDisplay}.{Signature(m, full: false)}", m => $"{typeDisplay}.{Signature(m, full: true)}",
+                m => Names(m, Signature(m, full: true)));
             return string.Join(", ", overloads.Select(line));
         }
+        // A referenced method's line, read with its class, which the answer writes before it.
+        ReferenceFormatter.LineNames Names(TypeUsageScanner.ReferencedMember method, string signature) =>
+            ReferenceFormatter.ReferenceNames($"{typeDisplay}.{signature}", method.Name);
         string Advice(IReadOnlyList<TypeUsageScanner.ReferencedMember> candidates) =>
             SymbolResolver.OverloadAdvice(candidates
                 .Select(m => (new string(',', m.TypeParameterCount), Parameters(m, full: true),
@@ -1258,15 +1360,16 @@ public static class AnalyzeTool
     /// Why a member name the assembly references nothing by finds nothing. It names the members
     /// of the type the assembly does reference, those attributes set by name among them, since
     /// no other tool can list them and a misspelled or miscased name would otherwise read as an
-    /// unused member.
+    /// unused member. <paramref name="namesType"/> says whether the assembly names the type
+    /// anywhere.
     /// </summary>
-    private static string DescribeMissingMember(SymbolResolver resolver, TypeUsageScanner scan,
+    private static string DescribeMissingMember(SymbolResolver resolver, bool namesType,
         IReadOnlyList<TypeUsageScanner.ReferencedMember> members,
         IReadOnlyList<AttributeArgumentReader.NamedArgument> setByName, SymbolResolver.ExternalTypeName type,
         string member_name)
     {
         if (members.Count == 0 && setByName.Count == 0)
-            return scan.IsReferenced || scan.UsedBy().Count > 0
+            return namesType
                 ? $"This assembly references no member of {type.Display}."
                 : NotNamedHere(resolver, type, type.Display);
         var names = members.Select(m => MemberNameOf(m.Name)).Concat(setByName.Select(m => m.Name))

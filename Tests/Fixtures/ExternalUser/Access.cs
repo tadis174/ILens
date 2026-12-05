@@ -76,6 +76,17 @@ namespace ExternalUser.Access
         }
     }
 
+    // An interface of this assembly over ExternalLib's ITallStand, which inherits IStand's Height,
+    // and a reader of that property through it.
+    public interface IOwnStand : ITallStand
+    {
+    }
+
+    public static class OwnStandReader
+    {
+        public static int Read(IOwnStand stand) => stand.Height;
+    }
+
     // Inside a class derived from Lantern, the protected methods bind.
     public class Lamplighter : Lantern
     {

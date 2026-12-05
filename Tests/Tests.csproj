@@ -214,6 +214,36 @@
                       CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- FSharpCode fixture, in F#: a call in each shape of code F# generates apart
+       from the function it is written in. FSharpCode2 is its twin moved down by
+       two lines, with one lambda's body and one string changed and one function
+       added, which lands as Shifted\FSharpCode.dll since it keeps the assembly's
+       name. FSharpProgram is an F# program of top-level code, whose entry point
+       F# generates. The FSharp.Core FSharpCode compiles against lands beside them
+       from FSharpCode's output, so that the shared server reads the library the
+       code calls. Used by the tests on F#'s generated code. -->
+  <ItemGroup>
+    <ProjectReference Include="Fixtures\FSharpProgram\FSharpProgram.fsproj"
+                      ReferenceOutputAssembly="false"
+                      Private="true"
+                      OutputItemType="Content"
+                      CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="Fixtures\FSharpCode\FSharpCode.fsproj"
+                      ReferenceOutputAssembly="false"
+                      Private="true"
+                      OutputItemType="Content"
+                      CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="Fixtures\FSharpCode2\FSharpCode2.fsproj"
+                      ReferenceOutputAssembly="false"
+                      Private="true"
+                      OutputItemType="Content"
+                      CopyToOutputDirectory="PreserveNewest"
+                      Link="Shifted\FSharpCode.dll" />
+    <Content Include="$(MSBuildThisFileDirectory)..\Build\bin\FSharpCode\$(Configuration)\netstandard2.0\FSharp.Core.dll"
+             Link="FSharp.Core.dll"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

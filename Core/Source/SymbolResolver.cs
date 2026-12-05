@@ -27,8 +27,9 @@ public sealed class SymbolResolver
     private readonly ICompilation _typeSystem;
 
     /// <summary>
-    /// The base classes of a type that another assembly defines, which <see cref="_typeSystem"/>
-    /// does not hold; see <see cref="AssemblyHost.ReadExternalBases"/>.
+    /// The base classes of a type, or the base interfaces of an interface, that another assembly
+    /// defines, which <see cref="_typeSystem"/> does not hold; see
+    /// <see cref="AssemblyHost.ReadExternalBases"/>.
     /// </summary>
     private readonly Func<ITypeDefinition, ExternalBases> _readExternalBases;
 
@@ -448,6 +449,7 @@ public sealed class SymbolResolver
         var names = defined.Select(ReferenceFormatter.FormatTypeName)
             .Concat(referenced.Select(r => ReferenceFormatter.FormatTypeName(r.Name)))
             .Concat(forwarded.Select(f => ReferenceFormatter.FormatTypeName(f.Name)))
+            .Order(StringComparer.Ordinal)
             .ToList();
         if (names.Count > 0)
             return $"of that name: {string.Join(", ", names)}";
@@ -538,7 +540,7 @@ public sealed class SymbolResolver
         return defined.Select(type => (Name: type.FullTypeName, Type: (object)type))
             .Concat(referenced.Select(type => (type.Name, Type: (object)type)))
             .Concat(forwarded.Select(type => (type.Name, Type: (object)type)))
-            .Where(candidate => withGenerated || !CompilerGeneratedFilter.IsCompilerGenerated(candidate.Name))
+            .Where(candidate => withGenerated || !CompilerGeneratedFilter.HasGeneratedName(candidate.Name))
             .ToList();
     }
 
@@ -570,7 +572,7 @@ public sealed class SymbolResolver
         assemblies.Count == 0 ? null : string.Join(" or ", assemblies);
 
     private static string FormatNames(IEnumerable<FullTypeName> names) =>
-        string.Join(", ", names.Select(name => ReferenceFormatter.FormatTypeName(name)));
+        string.Join(", ", names.Select(name => ReferenceFormatter.FormatTypeName(name)).Order(StringComparer.Ordinal));
 
     /// <summary>
     /// <see cref="ResolveType"/> for a lookup where a missing type is a result rather than
@@ -922,6 +924,54 @@ public sealed class SymbolResolver
     }
 
     /// <summary>
+    /// The assembly the member reference row <paramref name="row"/> of
+    /// <paramref name="metadata"/> says the type <paramref name="name"/> comes from: the scope of
+    /// the class the row names, read through a generic instance where the row names one. Null
+    /// where the row names another class, or its class through no assembly. The decompiler's
+    /// type system resolves a class whose library it did not find in every loaded module, so a
+    /// method can stand on a class of the same name from another library, and only the row still
+    /// says which library the call meant.
+    /// </summary>
+    internal static (string Name, Version Version)? AssemblyReferencedBy(
+        MetadataReader metadata, MemberReferenceHandle row, FullTypeName name)
+    {
+        try
+        {
+            return ClassReferenceOf(metadata, metadata.GetMemberReference(row).Parent) is { } parent
+                && TryReadReference(metadata, parent, out var referenced, out var scope)
+                && referenced.ReflectionName == name.ReflectionName
+                    ? AssemblyOf(metadata, scope)
+                    : null;
+        }
+        catch (BadImageFormatException)
+        {
+            // A row the reader cannot decode names no class a call could mean.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The reference row of the class a member reference names: its parent, or the generic class
+    /// of a generic instance. Null for a parent of another kind, such as a class the assembly
+    /// defines or an array.
+    /// </summary>
+    private static TypeReferenceHandle? ClassReferenceOf(MetadataReader metadata, EntityHandle parent)
+    {
+        if (parent.Kind == HandleKind.TypeReference)
+            return (TypeReferenceHandle)parent;
+        if (parent.Kind != HandleKind.TypeSpecification)
+            return null;
+        var signature = metadata.GetBlobReader(metadata.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+        if (signature.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+            return null;
+        // CLASS or VALUETYPE, then the generic class.
+        signature.ReadCompressedInteger();
+        return signature.ReadTypeHandle() is { Kind: HandleKind.TypeReference } generic
+            ? (TypeReferenceHandle)generic
+            : null;
+    }
+
+    /// <summary>
     /// A type's name as <c>ITypeDefinition.FullName</c> writes it, dotted and without arity.
     /// <c>FullTypeName.FullName</c> writes the same, except that it starts a type in the
     /// global namespace with a dot.
@@ -999,7 +1049,7 @@ public sealed class SymbolResolver
     }
 
     private static string FormatTypeList(IEnumerable<ITypeDefinition> types) =>
-        string.Join(", ", types.Select(ReferenceFormatter.FormatTypeName));
+        string.Join(", ", types.Select(ReferenceFormatter.FormatTypeName).Order(StringComparer.Ordinal));
 
     // --- Member umbrella -------------------------------------------------------
 
@@ -1024,6 +1074,7 @@ public sealed class SymbolResolver
         hint ??= MethodHint.None;
         ValidateDisambiguationArgs(hint);
         memberName = ConstructorNameFor(type, memberName);
+        RequireOneDeclaringInterface(type, memberName, hint);
 
         // A method-overload hint means the caller is asking for a method specifically.
         if (hint.IsGiven)
@@ -1073,6 +1124,7 @@ public sealed class SymbolResolver
         ITypeDefinition type, string memberName, bool explainAbsence = true)
     {
         var name = ConstructorNameFor(type, memberName);
+        RequireOneDeclaringInterface(type, name, MethodHint.None);
         var matches = NearestMembers(type, name, explainAbsence: false);
         return matches.Count > 0 ? matches : NearestMembers(type, name, explainAbsence, unreachable: true);
     }
@@ -1289,6 +1341,7 @@ public sealed class SymbolResolver
         hint ??= MethodHint.None;
         ValidateDisambiguationArgs(hint);
         methodName = ConstructorNameFor(type, methodName);
+        RequireOneDeclaringInterface(type, methodName, hint);
         var found = TryFindMethod(type, methodName, hint, includeExplicit: true, explainAbsence: false)
             ?? TryFindMethod(type, methodName, hint, includeExplicit: true, unreachable: true)
             ?? throw NotFound("Method", methodName, type);
@@ -1300,17 +1353,22 @@ public sealed class SymbolResolver
     /// <see cref="ResolveMethod"/> for a method the type may lack, as one of two builds of an
     /// assembly may: null where ResolveMethod throws because no method satisfies the request,
     /// including a hint that matches none of the overloads and an accessor its property or event
-    /// does not have. Still throws where several methods satisfy it, and, as ResolveMethod does,
-    /// for one inherited from a base class another assembly defines.
+    /// does not have, and where the method is the one of System.Object that another assembly
+    /// defines, which every type has and neither build holds, so that a build whose type declares
+    /// no override of ToString lacks the method beside a build that declares one. Still throws
+    /// where several methods satisfy it, and, as ResolveMethod does, for one inherited from
+    /// another base class another assembly defines.
     /// </summary>
     public (IMethod Method, MemberOrigin Origin)? TryResolveMethod(
         ITypeDefinition type, string methodName, MethodHint hint)
     {
         ValidateDisambiguationArgs(hint);
         methodName = ConstructorNameFor(type, methodName);
+        RequireOneDeclaringInterface(type, methodName, hint);
         if ((TryFindMethod(type, methodName, hint, includeExplicit: true, explainAbsence: false)
                 ?? TryFindMethod(type, methodName, hint, includeExplicit: true, explainAbsence: false, unreachable: true))
-            is not { } found)
+            is not { } found
+            || (found.Method.DeclaringTypeDefinition is { KnownTypeCode: KnownTypeCode.Object } && IsExternal(found.Method)))
             return null;
         RequireOwn(type, found.Method, hint);
         return found;
@@ -1333,6 +1391,7 @@ public sealed class SymbolResolver
         methodName = ConstructorNameFor(type, methodName);
         if (hint.IsGiven)
             return [ResolveMethod(type, methodName, hint).Method];
+        RequireOneDeclaringInterface(type, methodName, hint);
 
         var (name, fits, _) = ByTypeParameters(type, methodName);
         foreach (var (level, _) in LevelsFor(type, name))
@@ -1355,8 +1414,9 @@ public sealed class SymbolResolver
     /// <c>Field&lt;T&gt;</c>, and a method made for type arguments with those,
     /// <c>Field&lt;int&gt;</c>, so trailing angle brackets give the count, also unbound,
     /// <c>Field&lt;&gt;</c>. A name without brackets keeps the methods without type parameters
-    /// where the name has one anywhere the search looks, as a type name without arity means the
-    /// non-generic type, and every method otherwise: <c>Field</c> beside <c>Field&lt;T&gt;</c>
+    /// where the name has one anywhere the search looks but on System.Object, whose methods every
+    /// type has, as a type name without arity means the non-generic type, and every method
+    /// otherwise: <c>Field</c> beside <c>Field&lt;T&gt;</c>
     /// is the one without, also where the two stand on different classes of the walk, and a
     /// generic method without such a sibling stays reachable by its plain name. Where the count
     /// leaves several methods, the names in the brackets keep those whose type parameters bear
@@ -1396,9 +1456,13 @@ public sealed class SymbolResolver
                 : (bare, OfCount, false);
         }
 
+        // System.Object's methods, which every type has, do not count: a type's own Equals<T>(T) is
+        // its Equals, as C# binds foo.Equals(1) to it, and object's methods answer the name where
+        // no other level bears it.
         var named = methods
             .Where(method => method.Name == methodName || ImplementsExplicitly(method, methodName))
             .Concat(extensionsNamed(methodName))
+            .Where(method => method.DeclaringTypeDefinition?.KnownTypeCode != KnownTypeCode.Object)
             .ToList();
         var withoutTypeParameters = named.Any(method => method.TypeParameters.Count == 0);
         return (methodName, method => !withoutTypeParameters || method.TypeParameters.Count == 0,
@@ -1671,19 +1735,157 @@ public sealed class SymbolResolver
     }
 
     /// <summary>
+    /// The error for a hint that fits no method of <paramref name="memberName"/> through
+    /// <paramref name="type"/>, a type the assembly only references or forwards, naming the
+    /// methods of the name the lookup through it (<see cref="FindExtensionThrough"/>) weighs:
+    /// those of the type and its base types that code of this assembly can name, read from the
+    /// type's library, for a constructor's name the type's own alone, and the extension methods
+    /// of this assembly for it. It names them all, as the error for a type of this assembly does,
+    /// also where no extension method bears the name, since the error naming where the type
+    /// comes from would send the caller to a library that has no such method either. Null
+    /// without a hint; for a type the assembly neither references from a named assembly nor
+    /// forwards, whose name the assembly does not know, so
+    /// that the error that no type of the name is found stands; where the type's library was not
+    /// read, whose methods the assembly's references name only in part, so that nothing shows
+    /// the hint fits none of them; where no method of the name is weighed; and where one of the
+    /// type's fits the hint, for which the error naming where the type comes from, its code's
+    /// place, stands. The name is read as that lookup reads it
+    /// (<see cref="ExtensionCandidates"/>): brackets after it select by type parameters, and a
+    /// hint is held against the generic methods as well where the name without brackets leaves
+    /// them out.
+    /// </summary>
+    public ArgumentException NoOverloadThrough(ExternalTypeName type, string memberName, MethodHint hint)
+    {
+        if (hint is not { IsGiven: true }
+            || (type.Origin ?? type.Forward) is null
+            || LookThrough(type, memberName, hint, withoutExtensions: true) is not { Definition: not null } through)
+            return null;
+        // A constructor is looked for on the type alone (LevelsFor): a class does not inherit its
+        // base class's.
+        var methods = through.Members.HintedMethods
+            .Where(method => through.LookedFor is not (".ctor" or ".cctor")
+                || method.DeclaringTypeDefinition?.Equals(through.Definition) == true)
+            .ToList();
+        var (name, fits, leavesOutGeneric) = ByTypeParameters(methods, through.Named, through.LookedFor);
+        Func<IMethod, bool> keeps = leavesOutGeneric ? _ => true : fits;
+        var own = methods.Where(method => method.Name == name && keeps(method)).ToList();
+        if (own.Any(method => through.Members.Fits(method, hint, false)))
+            return null;
+        var candidates = own.Concat(through.Named(name).Where(keeps)).ToList();
+        return candidates.Count == 0
+            ? null
+            : new ArgumentException(
+                $"No overload of '{memberName}' through {type.Display} matches {hint.Describe()}. " +
+                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}.");
+    }
+
+    /// <summary>
+    /// True where a reference row of this assembly names a type of exactly <paramref name="name"/>,
+    /// its count of type parameters included, whatever assembly or module the row names for it:
+    /// the only way its code names a member of the type.
+    /// </summary>
+    private bool References(FullTypeName name) => Lookup(name.ReflectionName).Referenced.Count > 0;
+
+    /// <summary>
+    /// The type another assembly defines that declares <paramref name="memberName"/> where a
+    /// lookup through <paramref name="type"/>, a type of another assembly read from its library,
+    /// finds it on one of its base types, as the assembly's code names such a member: a member a
+    /// base class or base interface declares, or <c>System.Object</c>, and for an override the
+    /// member whose slot it fills, since C# names that one in a virtual call
+    /// (<see cref="SlotDeclarationOf{T}"/>). A constructor is looked for on the type alone
+    /// (<see cref="LevelsFor"/>), since a class does not inherit its base class's. The level is
+    /// the nearest with a member of the name that code of this assembly can name
+    /// (<see cref="CanName"/>), and a hint keeps the methods it fits there, held exactly first
+    /// through every base type and only then loosely, and where none of the methods without type
+    /// parameters fits it, against the generic ones of the name as well, as
+    /// <see cref="TryFindMethod"/> holds it.
+    /// Null where the type itself declares such a member, one the hint fits even loosely: the
+    /// references name its own members on it, and a call of its override names the declaration
+    /// the override fills, which is no use of the override, as for a type of this assembly. Null
+    /// as well where its library was not read or no level declares the name, and where no
+    /// reference row of this assembly names the type that declares the member
+    /// (<see cref="References"/>): none of its code names that type's member, so the answer for
+    /// the type asked about stands. The caller asks through a type the assembly names alone, since
+    /// through one it does not name, the answer says so. Through an
+    /// interface, a name two base interfaces that do not derive from one another declare is the
+    /// error a lookup through an interface of this assembly gives
+    /// (<see cref="RequireOneDeclaringInterface"/>), and methods of the level whose slots lie on
+    /// more than one type are the overload error, since each type answers for its own.
+    /// </summary>
+    public ExternalTypeName DeclaringBaseThrough(ExternalTypeName type, string memberName, MethodHint hint)
+    {
+        hint ??= MethodHint.None;
+        if (_readExternalType(type.LookupNames) is not { } definition)
+            return null;
+        RequireOneDeclaringInterface(definition, memberName, hint);
+
+        var module = _decompilerTypeSystem().MainModule;
+        var lookup = new MemberLookup(currentTypeDefinition: null, module, isInEnumMemberInitializer: false);
+        var (bare, fits, leavesOutGeneric) = ByTypeParameters(definition, memberName, unreachable: true);
+        // A hint none of the methods without type parameters fits is held against the generic ones
+        // as well, as TryFindMethod holds it.
+        Func<IMethod, bool>[] keepsInOrder = hint.IsGiven && leavesOutGeneric ? [fits, _ => true] : [fits];
+        if (keepsInOrder.Any(keeps => Named(definition, exact: false, keeps).Count > 0))
+            return null;
+
+        bool[] fitsInOrder = hint.HasPatterns ? [true, false] : [false];
+        foreach (var exact in fitsInOrder)
+        {
+            foreach (var keeps in keepsInOrder)
+            {
+                // The first level is the type itself, whose members came first above.
+                foreach (var (level, _) in LevelsFor(definition, bare).Skip(1))
+                {
+                    var here = Named(level, exact, keeps);
+                    if (here.Count == 0)
+                        continue;
+
+                    var slots = here.Select(member => SlotDeclarationOf(member).DeclaringTypeDefinition).Distinct().ToList();
+                    if (slots.Count > 1 && here.All(member => member is IMethod))
+                        DisambiguateMethod([.. here.Cast<IMethod>()], type.Display, memberName, hint, exact);
+                    if (slots is not [{ } declaring])
+                        return null;
+                    if (!References(declaring.FullTypeName))
+                        return null;
+                    return TryResolveExternal(declaring.FullTypeName.ReflectionName)
+                        ?? new ExternalTypeName(ReferenceFormatter.FormatTypeName(declaring),
+                            candidate => candidate.ReflectionName == declaring.FullTypeName.ReflectionName,
+                            [declaring.FullTypeName], Origin: null);
+                }
+            }
+        }
+        return null;
+
+        // The members of the name on a level that code of this assembly can name, of the methods
+        // those `keeps` keeps and the hint fits, held exactly or loosely.
+        List<IMember> Named(ITypeDefinition level, bool exact, Func<IMethod, bool> keeps)
+        {
+            IEnumerable<IMember> named = MethodsAndAccessors(level)
+                .Where(method => method.Name == bare && keeps(method) && (!hint.IsGiven || hint.Fits(method, exact)));
+            if (!hint.IsGiven)
+                named = named.Concat(level.Properties.Where(property => property.Name == memberName))
+                    .Concat(level.Fields.Where(field => field.Name == memberName))
+                    .Concat(level.Events.Where(evt => evt.Name == memberName));
+            return [.. named.Where(member => CanName(member, lookup, module))];
+        }
+    }
+
+    /// <summary>
     /// The line an answer found through <paramref name="type"/>, a type of another assembly read
     /// from its library, carries where a type whose members the lookup weighs could not be read:
     /// a base class, or for an interface a base interface. Null where it read them all.
     /// </summary>
     private string NotReadThrough(ITypeDefinition type, string memberName)
     {
-        if (BasesOf(type).Unread is { } unread)
-            return NotReadLine(unread.TypeName, memberName, unread.Reason);
-        var interfaces = TypeWalker.WalkBaseInterfaces(type).Unread;
-        return interfaces.Count == 0
-            ? null
-            : NotReadLine(ReferenceFormatter.FormatTypeName(type), memberName,
-                UnreadLibrary.Reason(interfaces.Select(unreadInterface => (unreadInterface.TypeName, unreadInterface.Libraries))));
+        if (type.Kind == TypeKind.Interface)
+        {
+            var interfaces = TypeWalker.WalkBaseInterfaces(type).Unread;
+            return interfaces.Count == 0
+                ? null
+                : NotReadLine(ReferenceFormatter.FormatTypeName(type), memberName,
+                    UnreadLibrary.Reason(interfaces.Select(unreadInterface => (unreadInterface.TypeName, unreadInterface.Libraries))));
+        }
+        return BasesOf(type).Unread is { } unread ? NotReadLine(unread, memberName) : null;
     }
 
     /// <summary>
@@ -1728,7 +1930,7 @@ public sealed class SymbolResolver
         method.IsExtensionMethod && !IsExternal(type)
         && !Levels(type).Any(level => level.Level.Equals(method.DeclaringTypeDefinition))
         && BasesOf(type).Unread is { } unread
-            ? NotReadLine(unread.TypeName, method.Name, unread.Reason)
+            ? NotReadLine(unread, method.Name)
             : null;
 
     /// <summary>
@@ -1749,15 +1951,15 @@ public sealed class SymbolResolver
 
     /// <summary>
     /// What a lookup of <paramref name="memberName"/> through <paramref name="type"/> works with,
-    /// or null for a name no extension method of this assembly bears, with or without type
-    /// parameters in brackets, which finds none and needs neither the other library nor the
-    /// references read.
+    /// or null for a name no extension method of this assembly bears, which finds none and needs
+    /// neither the other library nor the references read, unless
+    /// <paramref name="withoutExtensions"/> asks for the type's members all the same.
     /// </summary>
-    private Through LookThrough(ExternalTypeName type, string memberName, MethodHint hint)
+    private Through LookThrough(ExternalTypeName type, string memberName, MethodHint hint,
+        bool withoutExtensions = false)
     {
         ValidateDisambiguationArgs(hint);
-        if (!_extensionMethodsByName.Value[memberName].Any()
-            && !_extensionMethodsByName.Value[ReadTypeArgumentCount(memberName).Name].Any())
+        if (!withoutExtensions && !ExtensionMethodBears(memberName))
             return null;
 
         var definition = _readExternalType(type.LookupNames);
@@ -1773,6 +1975,14 @@ public sealed class SymbolResolver
             definition is null ? ReferencedMembers(type) : ReachableMembers(definition),
             definition is null ? memberName : ConstructorNameFor(definition, memberName));
     }
+
+    /// <summary>
+    /// True where an extension method of this assembly bears <paramref name="memberName"/>, with
+    /// or without type parameters in brackets.
+    /// </summary>
+    private bool ExtensionMethodBears(string memberName) =>
+        _extensionMethodsByName.Value[memberName].Any()
+        || _extensionMethodsByName.Value[ReadTypeArgumentCount(memberName).Name].Any();
 
     /// <summary>
     /// The members of a type of another assembly that a lookup through it weighs an extension
@@ -1803,24 +2013,32 @@ public sealed class SymbolResolver
     /// </summary>
     private TypeMembers ReachableMembers(ITypeDefinition type)
     {
-        var levels = Levels(type).Select(level => level.Level).Concat(TypeWalker.WalkBaseInterfaces(type).Read).ToList();
+        var levels = Levels(type).Select(level => level.Level).ToList();
         var module = _decompilerTypeSystem().MainModule;
         var lookup = new MemberLookup(currentTypeDefinition: null, module, isInEnumMemberInitializer: false);
         var methods = levels.SelectMany(MethodsAndAccessors).ToList();
         return new(
             [.. methods.Where(Reaches)],
-            [.. methods.Where(Names)],
+            [.. methods.Where(method => CanName(method, lookup, module))],
             (method, hint, exact) => hint.Fits(method, exact),
             levels.SelectMany(level => level.Properties.Cast<IMember>().Concat(level.Fields).Concat(level.Events))
                 .Where(Reaches).Select(member => member.Name).ToHashSet(StringComparer.Ordinal));
 
         bool Reaches(IMember member) => !member.IsStatic && lookup.IsAccessible(member, allowProtectedAccess: false);
-
-        bool Names(IMember member) =>
-            member.Accessibility is Accessibility.Protected or Accessibility.ProtectedOrInternal
-            || lookup.IsAccessible(member, allowProtectedAccess: false)
-            || (member.Accessibility == Accessibility.ProtectedAndInternal && member.ParentModule.InternalsVisibleTo(module));
     }
+
+    /// <summary>
+    /// True where code of this assembly, <paramref name="module"/>, can name
+    /// <paramref name="member"/>, a member of another library's type, as a hint names a
+    /// declaration or a class derived from the member's type calls it: one
+    /// <paramref name="lookup"/> reaches from outside the type's classes, a protected or
+    /// protected internal one, and a private protected one where the library's
+    /// InternalsVisibleTo names this assembly.
+    /// </summary>
+    private static bool CanName(IMember member, MemberLookup lookup, IModule module) =>
+        member.Accessibility is Accessibility.Protected or Accessibility.ProtectedOrInternal
+        || lookup.IsAccessible(member, allowProtectedAccess: false)
+        || (member.Accessibility == Accessibility.ProtectedAndInternal && member.ParentModule.InternalsVisibleTo(module));
 
     /// <summary>
     /// The members this assembly's references name on <paramref name="type"/>, which stand in for
@@ -1862,7 +2080,17 @@ public sealed class SymbolResolver
     /// a member of the name there would be what C# binds.
     /// </summary>
     private static string NotReadLine(string typeName, string memberName, string reason) =>
-        $"Not checked: whether {typeName} or its base types have a member {memberName}, which C# would take first; {reason}";
+        NotCheckedLine($"{typeName} or its base types", memberName, reason);
+
+    /// <summary>
+    /// <see cref="NotReadLine(string, string, string)"/> for <paramref name="unread"/>, which can
+    /// stand for several base interfaces of an interface (<see cref="UnreadBase.Join"/>).
+    /// </summary>
+    private static string NotReadLine(UnreadBase unread, string memberName) =>
+        NotCheckedLine(unread.OrBaseTypes, memberName, unread.Reason);
+
+    private static string NotCheckedLine(string types, string memberName, string reason) =>
+        $"Not checked: whether {types} have a member {memberName}, which C# would take first; {reason}";
 
     /// <summary>
     /// The extension method <paramref name="methodName"/> and <paramref name="hint"/> select among
@@ -2356,8 +2584,15 @@ public sealed class SymbolResolver
     /// The requested type, then its base-class chain, most-derived first, each with the origin
     /// a member found there has relative to the requested type. The chain goes on past the base
     /// classes the assembly defines into those another assembly defines, as far as the
-    /// assembly's references could be read. This assembly holds no code of a member found
-    /// there, so <see cref="RequireOwn"/> turns it into an error naming where it comes from.
+    /// assembly's references could be read, and ends with <c>System.Object</c>
+    /// (<see cref="ObjectLevel"/>) where it read every base class: one it could not read may
+    /// declare a name object declares, as a class overrides ToString. For an interface, its base
+    /// interfaces take the place of the base classes, each before its own, and
+    /// <c>System.Object</c> follows them, as C#'s member lookup takes object's members for an
+    /// interface; where two of them that do not derive from
+    /// one another declare a name, <see cref="RequireOneDeclaringInterface"/> rejects it before
+    /// the walk. This assembly holds no code of a member found on another assembly's type, so
+    /// <see cref="RequireOwn"/> turns it into an error naming where it comes from.
     /// Such a member still ends the search, as one on the assembly's own classes does, so an
     /// extension method or explicit implementation of the name is not taken in its place, unless
     /// the type's code cannot reach it (<see cref="Sees"/>). C# passes over such a member, and the
@@ -2371,16 +2606,134 @@ public sealed class SymbolResolver
         yield return (type, MemberOrigin.Declared);
         foreach (var baseType in TypeWalker.WalkBaseTypes(type))
             yield return (baseType, MemberOrigin.InheritedFrom(ReferenceFormatter.FormatTypeName(baseType)));
-        foreach (var level in BasesOf(type).Levels.Select(baseType => baseType.GetDefinition()))
+        var external = BasesOf(type);
+        foreach (var level in external.Levels.Select(baseType => baseType.GetDefinition()).Distinct())
             yield return (level, MemberOrigin.InheritedFrom(ReferenceFormatter.FormatTypeName(level)));
+        if (external.Unread is null && ObjectLevel(type) is { } root)
+            yield return (root, MemberOrigin.InheritedFrom(ReferenceFormatter.FormatTypeName(root)));
     }
 
     /// <summary>
-    /// The base classes of <paramref name="type"/> that an assembly other than its own defines.
-    /// For a type of this assembly they are read where the decompiler finds them
-    /// (<see cref="_readExternalBases"/>). A type of another assembly, which a lookup through a
-    /// type the assembly only references walks (<see cref="FindExtensionThrough"/>), is already
-    /// one of that type system, so they are read in it.
+    /// <c>System.Object</c>, the last level of every lookup but one through object itself, as
+    /// the type system that reads <paramref name="type"/>'s other assembly's members reads it:
+    /// the inspected assembly's own where it is the core library, and otherwise the decompiler's
+    /// for a type of the inspected assembly, or the one <paramref name="type"/> belongs to. Null
+    /// where no core library was found, whose stand-in object has no members.
+    /// </summary>
+    private ITypeDefinition ObjectLevel(ITypeDefinition type)
+    {
+        if (type.KnownTypeCode == KnownTypeCode.Object)
+            return null;
+        if (_typeSystem.FindType(KnownTypeCode.Object).GetDefinition() is { } own && own.ParentModule == _typeSystem.MainModule)
+            return own;
+        var compilation = IsExternal(type) ? type.Compilation : _decompilerTypeSystem();
+        return compilation.FindType(KnownTypeCode.Object).GetDefinition() is { ParentModule: MetadataModule } root
+            && root.KnownTypeCode == KnownTypeCode.Object
+                ? root
+                : null;
+    }
+
+    /// <summary>
+    /// Throws where C# finds <paramref name="name"/> ambiguous through <paramref name="type"/>,
+    /// an interface: where of the levels that declare the name (<see cref="LevelsFor"/>, the
+    /// type alone for a constructor), those no other of them derives from are more than one, as
+    /// two base interfaces that do not derive from one another declare it. A member a derived
+    /// interface declares hides its base interfaces' members of the name, as the walk's order
+    /// gives it, so one such level leaves the walk the answer; one member reached along two
+    /// paths is one level. Methods alone are overloads, which the overload error names and a
+    /// hint can settle, held exactly first as <see cref="TryFindMethod"/> holds it, unless they
+    /// all take the same parameters and return the same type, which no hint tells apart. Nothing
+    /// for any other type, whose base classes form a chain.
+    /// </summary>
+    private void RequireOneDeclaringInterface(ITypeDefinition type, string name, MethodHint hint)
+    {
+        if (type.Kind != TypeKind.Interface)
+            return;
+
+        var (bare, fits, _) = ByTypeParameters(type, name);
+        var declaring = new List<(ITypeDefinition Level, List<IMember> Members)>();
+        foreach (var (level, _) in LevelsFor(type, bare))
+        {
+            var here = MethodsAndAccessors(level).Where(method => method.Name == bare && fits(method)).Cast<IMember>()
+                .Concat(level.Properties.Where(property => property.Name == name))
+                .Concat(level.Fields.Where(field => field.Name == name))
+                .Concat(level.Events.Where(evt => evt.Name == name))
+                .Where(member => Sees(type, member))
+                .ToList();
+            if (here.Count > 0)
+                declaring.Add((level, here));
+        }
+        if (declaring.Count < 2)
+            return;
+
+        var exact = true;
+        if (hint.IsGiven)
+        {
+            var fitting = Fitting(exact: true);
+            if (fitting.Count == 0 && hint.HasPatterns)
+            {
+                fitting = Fitting(exact: false);
+                exact = false;
+            }
+            declaring = fitting;
+        }
+        var nearest = declaring
+            .Where(entry => !declaring.Any(other => !other.Level.Equals(entry.Level) && DerivesFrom(other.Level, entry.Level)))
+            .ToList();
+        if (nearest.Count < 2)
+            return;
+
+        var members = nearest.SelectMany(entry => entry.Members).ToList();
+        if (members.All(member => member is IMethod) && !ShareOneSignature([.. members.Cast<IMethod>()]))
+            DisambiguateMethod([.. members.Cast<IMethod>()], ReferenceFormatter.FormatTypeName(type), name, hint, exact);
+        throw new ArgumentException(
+            $"Member '{name}' on {ReferenceFormatter.FormatTypeName(type)} is ambiguous, as C# finds it: base interfaces " +
+            $"that do not derive from one another declare {ReferenceFormatter.FormatList(members)}. Ask for it through the " +
+            "interface that declares the one meant.");
+
+        List<(ITypeDefinition Level, List<IMember> Members)> Fitting(bool exact) =>
+            [.. declaring
+                .Select(entry => (entry.Level, Members: NarrowByHint([.. entry.Members.OfType<IMethod>()], hint, exact)
+                    .Cast<IMember>().ToList()))
+                .Where(entry => entry.Members.Count > 0)];
+    }
+
+    /// <summary>
+    /// True where every one of <paramref name="methods"/> has as many type parameters, takes the
+    /// same parameter types and returns the same type as the others, as the overload error writes
+    /// them in full, so that no hint tells them apart.
+    /// </summary>
+    private static bool ShareOneSignature(IReadOnlyList<IMethod> methods) =>
+        methods.Select(method => (method.TypeParameters.Count,
+                string.Join(", ", method.Parameters.Select(parameter => ReferenceFormatter.FormatParameterType(parameter, full: true))),
+                ReferenceFormatter.FormatReturnType(method, full: true)))
+            .Distinct()
+            .Count() == 1;
+
+    /// <summary>
+    /// True where <paramref name="derived"/>, a level of a lookup through an interface, derives
+    /// from <paramref name="level"/>, another of its levels: every type from
+    /// <c>System.Object</c>, and an interface from its base interfaces, read in the type system
+    /// that holds them all, the decompiler's for an interface of the inspected assembly.
+    /// </summary>
+    public bool DerivesFrom(ITypeDefinition derived, ITypeDefinition level)
+    {
+        if (level.KnownTypeCode == KnownTypeCode.Object)
+            return derived.KnownTypeCode != KnownTypeCode.Object;
+        var readIn = IsExternal(derived)
+            ? derived
+            : ((MetadataModule)_decompilerTypeSystem().MainModule).GetDefinition((TypeDefinitionHandle)derived.MetadataToken);
+        var name = level.FullTypeName.ReflectionName;
+        return TypeWalker.WalkBaseInterfaces(readIn).Read.Any(baseType => baseType.FullTypeName.ReflectionName == name);
+    }
+
+    /// <summary>
+    /// The base classes of <paramref name="type"/>, or for an interface its base interfaces, that
+    /// an assembly other than its own defines. For a type of this assembly they are read where
+    /// the decompiler finds them (<see cref="_readExternalBases"/>). A type of another assembly,
+    /// which a lookup through a type the assembly only references walks
+    /// (<see cref="FindExtensionThrough"/>), is already one of that type system, so they are
+    /// read in it.
     /// </summary>
     private ExternalBases BasesOf(ITypeDefinition type) =>
         IsExternal(type) ? TypeWalker.WalkExternalBaseTypes(type) : _readExternalBases(type);
@@ -2438,9 +2791,39 @@ public sealed class SymbolResolver
                 hint ?? MethodHint.None)
             : [found];
         var file = (declaringType.ParentModule as MetadataModule)?.MetadataFile.FileName;
+        // An interface's base types are interfaces, and System.Object, which C# looks a name up
+        // on for an interface as for any type.
+        var from = declaringType.Kind == TypeKind.Interface ? "a base interface"
+            : type.Kind == TypeKind.Interface ? "a base type"
+            : "a base class";
         throw new ArgumentException(
-            $"{ReferenceFormatter.FormatTypeName(type)} inherits {ReferenceFormatter.FormatList(named)} from a base " +
-            $"class this assembly does not define; {ReferenceFormatter.FormatTypeName(declaringType)} comes from {file}.");
+            $"{ReferenceFormatter.FormatTypeName(type)} inherits {ReferenceFormatter.FormatList(named)} from {from} " +
+            $"this assembly does not define; {ReferenceFormatter.FormatTypeName(declaringType)} comes from {file}" +
+            $"{ExplicitClause(type, found.Name, hint ?? MethodHint.None)}.");
+    }
+
+    /// <summary>
+    /// The clause of <see cref="RequireOwn"/>'s error for the members of the classes of this
+    /// assembly a lookup on <paramref name="type"/> walks that implement an interface member named
+    /// <paramref name="name"/> explicitly, which the plain name does not reach while a member of
+    /// another assembly bears it, as System.Object's GetHashCode() does beside an explicit
+    /// IEqualityComparer&lt;T&gt;.GetHashCode(T). With a hint, which names a method, the methods
+    /// among them it fits, held as <see cref="RequireOwn"/> holds it; nothing where there is none.
+    /// </summary>
+    private string ExplicitClause(ITypeDefinition type, string name, MethodHint hint)
+    {
+        var explicitMembers = LevelsFor(type, name)
+            .Select(level => level.Level)
+            .Where(level => !IsExternal(level))
+            .SelectMany(level => MethodsAndAccessors(level).Cast<IMember>().Concat(level.Properties).Concat(level.Events))
+            .Where(member => ImplementsExplicitly(member, name))
+            .ToList();
+        IEnumerable<IMember> named = hint.IsGiven ? NarrowByHint([.. explicitMembers.OfType<IMethod>()], hint) : explicitMembers;
+        var implementations = named.Select(ExplicitName).ToList();
+        return implementations.Count == 0
+            ? ""
+            : $"; {ReferenceFormatter.FormatTypeName(type)} implements {string.Join(", ", implementations)} explicitly, " +
+              "which the full name reaches";
     }
 
     /// <summary>
@@ -2450,6 +2833,10 @@ public sealed class SymbolResolver
     /// </summary>
     private ArgumentException NotFound(string kind, string name, ITypeDefinition type)
     {
+        // A constructor is looked for on the type alone (LevelsFor).
+        if (name is ".ctor" or ".cctor")
+            return new ArgumentException(
+                $"{kind} '{name}' not found on {ReferenceFormatter.FormatTypeName(type)}{MeantClause(type, name)}.");
         var unread = BasesOf(type).Unread;
         var bases = unread is null ? "its base types" : "the base types ILens could load";
         return new ArgumentException(
@@ -2542,12 +2929,13 @@ public sealed class SymbolResolver
 
     /// <summary>
     /// The clause that ends an error when the walk up the base classes stopped at
-    /// <paramref name="unread"/>, which ILens could not read, and nothing when it did not stop.
+    /// <paramref name="unread"/>, which ILens could not read, or for an interface left out the
+    /// base interfaces it stands for, and nothing when it did not stop.
     /// </summary>
     private static string UnreadClause(UnreadBase unread) =>
         unread is null
             ? ""
-            : $"; {unread.TypeName} and its base types were not searched, since {unread.Reason}";
+            : $"; {unread.AndBaseTypes} were not searched, since {unread.Reason}";
 
     /// <summary>
     /// The methods a type declares, together with the accessors of its properties and events,
@@ -2742,11 +3130,11 @@ public sealed class SymbolResolver
         // GetAllBaseTypes includes the type itself plus every supertype — classes,
         // interfaces, and System.Object — so 'this IEnumerable<T>' extensions resolve on a
         // concrete List<T> and 'this object' extensions resolve on any reference type.
-        // TypeWalker.WalkBaseTypes (used for instance-member resolution) intentionally stops
-        // before Object and skips interfaces; extension-method discovery needs the wider scope.
-        // A type another assembly defines has no definition here, only the name its reference
-        // gives it, and the base classes such a type has are read from the assembly's
-        // references. A type that a lookup through another library's type passes in is read in
+        // TypeWalker.WalkBaseTypes, which the lookup of a member walks, stops before Object and
+        // walks a class's base classes without the interfaces it implements; extension-method
+        // discovery needs the wider scope. A type another assembly defines has no definition
+        // here, only the name its reference gives it, and the base types such a type has are
+        // read from the assembly's references. A type that a lookup through another library's type passes in is read in
         // the decompiler's type system, as are those base classes, while each method's receiver
         // is read in this one. So types compare by ReflectionName, which matches across the two
         // type systems and, unlike FullName, tells 'this Task' from 'this Task<TResult>'.
@@ -2973,11 +3361,17 @@ public sealed class SymbolResolver
     private static ArgumentException AmbiguousExplicitImplementationError(
         IEnumerable<IMember> candidates, ITypeDefinition level, string name)
     {
-        var listed = candidates.Select(member => member is IMethod method
-            ? $"{method.Name}{ReferenceFormatter.FormatTypeArguments(method)}({string.Join(", ", method.Parameters.Select(ReferenceFormatter.FormatParameterType))})"
-            : member.Name).ToList();
+        var listed = candidates.Select(ExplicitName).ToList();
         return new ArgumentException(
             $"'{name}' on {ReferenceFormatter.FormatTypeName(level)} names {listed.Count} explicit interface " +
             $"implementations: {string.Join(", ", listed)}. Pass the full name of one instead.");
     }
+
+    /// <summary>
+    /// An explicit interface implementation as an error names it: its full name, which a lookup
+    /// takes, and for a method its parameter types.
+    /// </summary>
+    private static string ExplicitName(IMember member) => member is IMethod method
+        ? $"{method.Name}{ReferenceFormatter.FormatTypeArguments(method)}({string.Join(", ", method.Parameters.Select(ReferenceFormatter.FormatParameterType))})"
+        : member.Name;
 }

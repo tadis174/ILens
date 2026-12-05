@@ -43,28 +43,119 @@ public static class ReferenceFormatter
     /// <summary>
     /// The text each of <paramref name="items"/> is written as among the others: its short form,
     /// or its full form where another item shares the short form and not the full one, as two
-    /// classes of one name in two namespaces do. So no two lines of an answer read alike for
-    /// different members, and every other line keeps the form that costs a reader fewer tokens.
-    /// Items with the same full form are taken for one member, as a list that merges lines
-    /// alike merges them. The full form is only made for items whose short form another shares.
+    /// classes of one name in two namespaces do, and, where <paramref name="names"/> is given,
+    /// where its short form would let one name stand for two different types among the types its
+    /// line names, those of the lines it is read with, and its member's class
+    /// (<see cref="LineNames"/>). So no two lines of an answer read alike for different members, no
+    /// short name stands for two classes in one line or among the lines of one member's name, and
+    /// every other line keeps the form that costs a reader fewer tokens. Items with the same full
+    /// form are taken for one member, as a list that merges lines alike merges them.
     /// </summary>
     /// <remarks>
-    /// The rule is the one Roslyn's own diagnostics follow, which qualify two symbols only where
-    /// they would display alike (its <c>SymbolDistinguisher</c>).
+    /// The test of whole lines is the one Roslyn's own diagnostics follow, which qualify two
+    /// symbols only where they would display alike (its <c>SymbolDistinguisher</c>). It misses a
+    /// line whose short form names two classes of one name, <c>Convert(Badge, Badge)</c>, and two
+    /// overloads that read apart only through another part, such as a parameter's default, which
+    /// the test of the names within the lines reads (<see cref="NamesakesAmong"/>).
     /// </remarks>
     public static Func<T, string> Distinguishing<T>(IEnumerable<T> items, Func<T, string> shortForm,
-        Func<T, string> fullForm)
+        Func<T, string> fullForm, Func<T, LineNames> names = null)
     {
-        var alike = items
+        var list = items.ToList();
+        var alike = list
             .GroupBy(shortForm, StringComparer.Ordinal)
             .Where(group => group.Skip(1).Any() && group.Select(fullForm).Distinct(StringComparer.Ordinal).Skip(1).Any())
             .Select(group => group.Key)
             .ToHashSet(StringComparer.Ordinal);
+        var hides = names is null ? null : HidingNamesakes(list.Select(names));
         return item =>
         {
             var text = shortForm(item);
-            return alike.Contains(text) ? fullForm(item) : text;
+            return alike.Contains(text) || (hides is not null && hides(names(item))) ? fullForm(item) : text;
         };
+    }
+
+    /// <summary>
+    /// The test of <see cref="Distinguishing{T}"/> for the names within lines, which compare's
+    /// member list applies as well: whether a line of <paramref name="lines"/> would let one short
+    /// name stand for two different types (<see cref="NamesakesAmong"/>), among the types it names
+    /// and those of the lines it is read with, or beside its own member's class. A line that is not
+    /// among <paramref name="lines"/> is read alone.
+    /// </summary>
+    public static Func<LineNames, bool> HidingNamesakes(IEnumerable<LineNames> lines)
+    {
+        var namesakes = lines
+            .GroupBy(line => line.Among, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => NamesakesAmong(group.Select(line => line.Text)),
+                StringComparer.Ordinal);
+        return line =>
+            NamesOneOf(line.Text, namesakes.TryGetValue(line.Among, out var among) ? among : NamesakesAmong([line.Text]))
+            || (line.Owner is not null && ShortFormHidesNamesakes(line.WithOwner));
+    }
+
+    /// <summary>
+    /// What the test of <see cref="Distinguishing{T}"/> reads of one line: <paramref name="Among"/>,
+    /// the key of the lines it is read with, a member's name for a declaration and its class and
+    /// name for the reference form, so that overloads are read together; <paramref name="Text"/>,
+    /// the line in full without the member's class and own name, whose qualified names are the
+    /// types it names; and <paramref name="Owner"/>, the member's class in full, which counts for
+    /// its own line alone, since the line names it or stands under it and C# reads a short name
+    /// inside a class as that class. Null where the line names no member.
+    /// </summary>
+    public readonly record struct LineNames(string Among, string Text, string Owner = null)
+    {
+        /// <summary>The text the test reads for the line alone: its class, then its types.</summary>
+        public string WithOwner => Owner is null ? Text : $"{Owner} {Text}";
+    }
+
+    /// <summary>
+    /// <see cref="LineNames"/> of <paramref name="line"/>, a member's reference form in full,
+    /// which writes the member's class before its name, <c>Shop.Alpha.Badge.Merge(Shop.Beta.Badge)</c>:
+    /// read with the lines of the same member of the same class, its overloads, with the class
+    /// <c>Shop.Alpha.Badge</c> as its owner and what follows the name as its text. A line that does
+    /// not write <paramref name="name"/> after a class is read as it stands.
+    /// </summary>
+    public static LineNames ReferenceNames(string line, string name)
+    {
+        var at = OwnNameAt(line, name);
+        if (at < 0)
+            return new(line, line);
+        var end = at + 1 + name.Length;
+        return new(line[..end], line[end..], line[..at]);
+    }
+
+    /// <summary>
+    /// Where <paramref name="line"/> writes '.' and <paramref name="name"/> after the class it
+    /// begins with, outside angle brackets and followed by what follows a member's name in a
+    /// reference form: a parameter list, type arguments, index types, a return type or the end.
+    /// The last such place before a parameter list, index types or a space counts, since a class
+    /// around the member's class may bear the member's name, <c>Shop.Make&lt;T&gt;.Builder.Make()</c>.
+    /// -1 where there is none.
+    /// </summary>
+    private static int OwnNameAt(string line, string name)
+    {
+        var depth = 0;
+        var at = -1;
+        for (int i = 0; i < line.Length; i++)
+        {
+            switch (line[i])
+            {
+                case '<':
+                    depth++;
+                    break;
+                case '>':
+                    depth--;
+                    break;
+                case '(' or '[' or ' ' when depth == 0:
+                    return at;
+                case '.' when depth == 0 && string.CompareOrdinal(line, i + 1, name, 0, name.Length) == 0:
+                    var next = i + 1 + name.Length;
+                    if (next == line.Length || line[next] is '(' or '<' or '[' or ' ')
+                        at = i;
+                    break;
+            }
+        }
+        return at;
     }
 
     /// <summary>
@@ -168,16 +259,52 @@ public static class ReferenceFormatter
     /// each of <paramref name="symbols"/> is written by on a line of one answer.
     /// </summary>
     public static Func<ISymbol, string> NamesFor(IEnumerable<ISymbol> symbols) =>
-        Distinguishing(symbols, FormatSymbol, symbol => FormatSymbol(symbol, full: true));
+        Distinguishing(symbols, FormatSymbol, symbol => FormatSymbol(symbol, full: true),
+            symbol => NamesOf(symbol, FormatSymbol(symbol, full: true)));
+
+    /// <summary>
+    /// <see cref="LineNames"/> of <paramref name="line"/>, <paramref name="symbol"/> named in full
+    /// in the reference form: a member's read with its class (<see cref="ReferenceNames"/>), and
+    /// also with the class that declares it where the line writes another before its name, as
+    /// decompile and compare write an inherited member under the type asked about and the
+    /// declaring class in the mark after it; any other line as it stands.
+    /// </summary>
+    public static LineNames NamesOf(ISymbol symbol, string line) => symbol switch
+    {
+        IMember member => WithDeclaringClass(ReferenceNames(line, member.Name), member),
+        MethodUseScanner.CompilerUse use => NamesOf(use.Symbol, line),
+        _ => new(line, line),
+    };
+
+    /// <summary>
+    /// <paramref name="names"/> with <paramref name="member"/>'s declaring class beside its owner,
+    /// where the line writes another class before the member's name.
+    /// </summary>
+    private static LineNames WithDeclaringClass(LineNames names, IMember member)
+    {
+        if (names.Owner is null || member.DeclaringType is null)
+            return names;
+        var declaring = FormatTypeName(member.DeclaringType, full: true);
+        return declaring == names.Owner ? names : names with { Owner = $"{names.Owner} {declaring}" };
+    }
 
     /// <summary>
     /// The name <paramref name="member"/> is written by where an answer names it alone, as the
     /// member it was asked about: <paramref name="format"/>'s short form, or its full form where
     /// one of <paramref name="namesakes"/>, the members of its name the lookup sees, reads alike
-    /// in the short form and not in the full one.
+    /// in the short form and not in the full one, or where a short name in it would stand for two
+    /// different types (<see cref="Distinguishing{T}"/>). <paramref name="names"/> gives what that
+    /// test reads of a line <paramref name="format"/> wrote in full; without it a symbol's line is
+    /// read as a reference form that writes the member's class before its name
+    /// (<see cref="NamesOf"/>), and any other line as it stands.
     /// </summary>
-    public static string NameAmong<T>(T member, IEnumerable<T> namesakes, Func<T, bool, string> format) =>
-        Distinguishing(namesakes.Append(member), item => format(item, false), item => format(item, true))(member);
+    public static string NameAmong<T>(T member, IEnumerable<T> namesakes, Func<T, bool, string> format,
+        Func<T, string, LineNames> names = null)
+    {
+        names ??= (item, line) => item is ISymbol symbol ? NamesOf(symbol, line) : new(line, line);
+        return Distinguishing(namesakes.Append(member), item => format(item, false), item => format(item, true),
+            item => names(item, format(item, true)))(member);
+    }
 
     /// <summary>
     /// Symbols as a comma-joined list in an error or a line, each named as
@@ -696,9 +823,9 @@ public static class ReferenceFormatter
     /// <c>System.Collections.Generic.List&lt;Shop.Alpha.Widget&gt;</c>, where the short form
     /// writes <c>List&lt;Widget&gt;</c>. A type with a C# keyword keeps its keyword, which names
     /// one type, and a type parameter its name. An answer writes a line in full where two of its
-    /// lines would otherwise read alike (<see cref="Distinguishing{T}"/>), and compare also where a
-    /// short name in the lines it reads together would stand for two different types
-    /// (<see cref="Sides{T}"/>, <see cref="NamesakesAmong"/>).
+    /// lines would otherwise read alike, or where its short form would let one short name stand for
+    /// two different types (<see cref="Distinguishing{T}"/>, <see cref="HidingNamesakes"/>); compare
+    /// reads the two sides of a changed line together (<see cref="Sides{T}"/>).
     /// </summary>
     public static string FormatTypeRef(IType type, bool full)
     {
