@@ -21,14 +21,14 @@
   <!-- A Hold element keeps a reference below the newest version and says why;
        check-updates.ps1 lists it as held with that reason. -->
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Include="xunit" Version="2.9.3">
       <Hold>
         The newest of xunit v2. v3 is another package, xunit.v3, and moving to it migrates the
         test project while nothing that ships changes.
       </Hold>
     </PackageReference>
-    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 
   <!-- The MCP SDK client (drives the ILens server over stdio) and
@@ -36,7 +36,7 @@
        test output as the e2e inspection target — the tests point ILens at it,
        they do not call it directly). -->
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol" Version="1.4.1">
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1">
       <Hold>
         Held where Core's reference is, so that the suite's client and the server it tests come
         from one release of the SDK.
@@ -219,10 +219,17 @@
        two lines, with one lambda's body and one string changed and one function
        added, which lands as Shifted\FSharpCode.dll since it keeps the assembly's
        name. FSharpProgram is an F# program of top-level code, whose entry point
-       F# generates. The FSharp.Core FSharpCode compiles against lands beside them
-       from FSharpCode's output, so that the shared server reads the library the
-       code calls. Used by the tests on F#'s generated code. -->
+       F# generates. FSharpOverrides holds F# classes' abstract members, which F#
+       writes without the new-slot flag, and their overrides. The FSharp.Core
+       FSharpCode compiles against lands beside them from FSharpCode's output, so
+       that the shared server reads the library the code calls. Used by the tests
+       on F#'s generated code and on F#'s overrides. -->
   <ItemGroup>
+    <ProjectReference Include="Fixtures\FSharpOverrides\FSharpOverrides.fsproj"
+                      ReferenceOutputAssembly="false"
+                      Private="true"
+                      OutputItemType="Content"
+                      CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="Fixtures\FSharpProgram\FSharpProgram.fsproj"
                       ReferenceOutputAssembly="false"
                       Private="true"

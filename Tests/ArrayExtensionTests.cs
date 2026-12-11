@@ -6,19 +6,24 @@ namespace Tests;
 /// <summary>
 /// End-to-end tests for an array type named by <c>type_name</c>, which C# lets code call extension
 /// methods on. analyze with extension_methods lists the methods whose receiver is exactly that
-/// array and those whose receiver is an array of a type parameter the array fits by C#'s rule;
+/// array and those whose receiver is an array of a type parameter the array fits, or a span the
+/// array converts to, as C# 14 converts one for a receiver, by C#'s rule;
 /// decompile, analyze and compare with member_name find through it the extension method C# binds
 /// for a call on such an array, after a public instance member of System.Array or System.Object of
 /// the name, which is then asked about through the class that declares it, a property only where
 /// the question is not one for a method, as call_sites and compare are; and every other
-/// question refuses an array type with an error that names those that take one. The fixtures are
+/// question refuses an array type with an error that names those that take one. Through a string
+/// and through a span, a lookup by name finds the method for a read-only span the type converts
+/// to, as C# 14 converts a string or a span for a receiver. The fixtures are
 /// the namespace CallShapes.Arrays in Tests/Fixtures/CallShapes/Arrays.cs, and ExternalUser's
 /// ExternalUser.Arrays over ExternalLib's ExternalLib.Arrays, which the shared server reads without
-/// ExternalLib and a second server with it.
+/// ExternalLib and a second server with it, and ModernUser's SpanExtensions, built for .NET 10,
+/// whose spans the others' .NET Standard lacks.
 /// </summary>
 public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, IClassFixture<ReferencesServerFixture>
 {
     private const string Extensions = "CallShapes.Arrays.ArrayExtensions";
+    private const string Spans = "ModernUser.SpanExtensions";
     private const string Planks = "ExternalUser.Arrays.PlankExtensions";
     private const string Beams = "ExternalLib.Arrays.Beam[]";
     private const string Use =
@@ -29,6 +34,7 @@ public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, ICl
     private readonly ReferencesServerFixture _references;
     private readonly string _callShapesPath;
     private readonly string _externalUserPath;
+    private readonly string _modernUserPath;
 
     public ArrayExtensionTests(ILensServerFixture server, ReferencesServerFixture references)
     {
@@ -36,6 +42,7 @@ public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, ICl
         _references = references;
         _callShapesPath = FixturePath("CallShapes");
         _externalUserPath = FixturePath("ExternalUser");
+        _modernUserPath = FixturePath("ModernUser");
     }
 
     private string FixturePath(string fixture)
@@ -103,6 +110,167 @@ public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, ICl
                 ["type_name"] = typeName,
                 ["kind"] = "extension_methods",
             }));
+    }
+
+    // An array of one dimension converts to Span<T> of its element and to ReadOnlySpan<T> of a type
+    // its element converts to by identity or reference, as C# 14 converts one for a receiver: int
+    // converts to object by boxing alone, so Joined is not for int[]; Span<object> takes object[]
+    // alone; a span passed by in takes the conversion, as Peek's, and one passed by ref none, as
+    // Read's; and an array of two dimensions converts to no span. ModernUser's SpanUsers.Use makes
+    // each call these lists hold, which the compiler takes.
+    [Theory]
+    [InlineData("int[]",
+        $"4 extension methods for System.Int32[]:\n{Spans}.CountOf(ReadOnlySpan<int>, int)\n{Spans}.Paint<T>(Span<T>, T)\n" +
+        $"{Spans}.Peek(in ReadOnlySpan<int>)\n{Spans}.Weigh<T>(ReadOnlySpan<T>)")]
+    [InlineData("string[]",
+        $"3 extension methods for System.String[]:\n{Spans}.Joined(ReadOnlySpan<object>)\n{Spans}.Paint<T>(Span<T>, T)\n" +
+        $"{Spans}.Weigh<T>(ReadOnlySpan<T>)")]
+    [InlineData("byte[]",
+        $"3 extension methods for System.Byte[]:\n{Spans}.Checksum(Span<byte>)\n{Spans}.Paint<T>(Span<T>, T)\n" +
+        $"{Spans}.Weigh<T>(ReadOnlySpan<T>)")]
+    [InlineData("object[]",
+        $"4 extension methods for System.Object[]:\n{Spans}.Joined(ReadOnlySpan<object>)\n{Spans}.Paint<T>(Span<T>, T)\n" +
+        $"{Spans}.Stamp(Span<object>)\n{Spans}.Weigh<T>(ReadOnlySpan<T>)")]
+    [InlineData("int[,]", "No extension methods for System.Int32[,]")]
+    public async Task ExtensionMethods_OnAnArrayType_ListsThoseForASpanTheArrayConvertsTo(string typeName, string expected)
+    {
+        Assert.Equal(
+            expected,
+            await CallToolText("analyze", new()
+            {
+                ["assembly"] = _modernUserPath,
+                ["type_name"] = typeName,
+                ["kind"] = "extension_methods",
+            }));
+    }
+
+    // Through an array, a lookup by name finds the method for a span the array converts to, and
+    // refuses one the array does not convert to, as the compiler does.
+    [Theory]
+    [InlineData("int[]", "CountOf", $"// {Spans}.CountOf(ReadOnlySpan<int>, int) → int [extension method on System.ReadOnlySpan<int>]")]
+    [InlineData("string[]", "Joined", $"// {Spans}.Joined(ReadOnlySpan<object>) → string [extension method on System.ReadOnlySpan<object>]")]
+    [InlineData("byte[]", "Paint", $"// {Spans}.Paint<T>(Span<T>, T) → void [extension method on System.Span<T>]")]
+    [InlineData("int[]", "Weigh", $"// {Spans}.Weigh<T>(ReadOnlySpan<T>) → int [extension method on System.ReadOnlySpan<T>]")]
+    [InlineData("int[]", "Peek", $"// {Spans}.Peek(in ReadOnlySpan<int>) → int [extension method on System.ReadOnlySpan<int>]")]
+    public async Task Decompile_ThroughAnArrayType_FindsTheMethodForASpanTheArrayConvertsTo(
+        string typeName, string memberName, string header)
+    {
+        string code = await CallToolText("decompile", new()
+        {
+            ["assembly"] = _modernUserPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+        });
+
+        Assert.Equal(header, code.Split('\n')[0]);
+        Assert.Contains("public static", code);
+    }
+
+    [Theory]
+    [InlineData("int[]", "Joined", "System.Int32[]")]
+    [InlineData("string[]", "Stamp", "System.String[]")]
+    [InlineData("int[,]", "Weigh", "System.Int32[,]")]
+    [InlineData("byte[]", "Read", "System.Byte[]")]
+    public async Task Decompile_ThroughAnArrayType_AMethodForASpanItDoesNotConvertTo_IsNotFound(
+        string typeName, string memberName, string display)
+    {
+        var (isError, text) = await CallTool("decompile", new()
+        {
+            ["assembly"] = _modernUserPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+        });
+
+        Assert.True(isError);
+        Assert.Equal(
+            $"Error: ArgumentException: Member '{memberName}' not found on {display}: no public instance member " +
+            "of System.Array or System.Object and no extension method of this assembly that applies to it has that name.",
+            text);
+    }
+
+    // Through a string or a span, a lookup by name finds the method for a read-only span the type
+    // converts to, as C# 14 converts one for a receiver: a string to ReadOnlySpan<char>, whose
+    // generic methods take char from their other arguments or as written, as SpanUsers.UseText
+    // calls Weigh<char>, and a span to a read-only span of any element.
+    [Theory]
+    [InlineData("System.String", "Trimmed", $"// {Spans}.Trimmed(ReadOnlySpan<char>) → string [extension method on System.ReadOnlySpan<char>]")]
+    [InlineData("System.String", "Weigh", $"// {Spans}.Weigh<T>(ReadOnlySpan<T>) → int [extension method on System.ReadOnlySpan<T>]")]
+    [InlineData("System.String", "Paint", $"// {Spans}.Paint(ReadOnlySpan<char>, string) → void [extension method on System.ReadOnlySpan<char>]")]
+    [InlineData("System.Span`1", "Trimmed", $"// {Spans}.Trimmed(ReadOnlySpan<char>) → string [extension method on System.ReadOnlySpan<char>]")]
+    [InlineData("System.Span`1", "CountOf", $"// {Spans}.CountOf(ReadOnlySpan<int>, int) → int [extension method on System.ReadOnlySpan<int>]")]
+    [InlineData("System.Span`1", "Joined", $"// {Spans}.Joined(ReadOnlySpan<object>) → string [extension method on System.ReadOnlySpan<object>]")]
+    [InlineData("System.Span`1", "Peek", $"// {Spans}.Peek(in ReadOnlySpan<int>) → int [extension method on System.ReadOnlySpan<int>]")]
+    public async Task Decompile_ThroughAStringOrASpan_FindsTheMethodForAReadOnlySpanItConvertsTo(
+        string typeName, string memberName, string header)
+    {
+        string code = await CallToolText("decompile", new()
+        {
+            ["assembly"] = _modernUserPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+        });
+
+        Assert.Equal(header, code.Split('\n')[0]);
+        Assert.Contains("public static", code);
+    }
+
+    // C# binds a method for the span itself before one it reaches through the conversion, so through
+    // a span a name its own method bears finds that method alone: Paint<T>(Span<T>, T), and not the
+    // Paint for a read-only span of char, which a name without brackets would otherwise mean.
+    [Fact]
+    public async Task Decompile_ThroughASpan_ANameASpanMethodBears_FindsThatMethodAlone()
+    {
+        string code = await CallToolText("decompile", new()
+        {
+            ["assembly"] = _modernUserPath,
+            ["type_name"] = "System.Span`1",
+            ["member_name"] = "Paint",
+        });
+
+        Assert.Equal($"// {Spans}.Paint<T>(Span<T>, T) → void [extension method on System.Span<T>]", code.Split('\n')[0]);
+    }
+
+    // C# 14 takes the conversion to a read-only span before one to an interface, so through a string
+    // a name that methods for both bear finds both: on a string, as SpanUsers.UseText calls it,
+    // Initial runs the one for ReadOnlySpan<char>, not the one for IEnumerable<char>.
+    [Fact]
+    public async Task Decompile_ThroughAString_ANameAnInterfaceMethodBears_FindsTheReadOnlySpansAsWell()
+    {
+        var (isError, text) = await CallTool("decompile", new()
+        {
+            ["assembly"] = _modernUserPath,
+            ["type_name"] = "System.String",
+            ["member_name"] = "Initial",
+        });
+
+        Assert.True(isError);
+        Assert.Equal(
+            "Error: ArgumentException: 'Initial' on (extension methods) has 2 matching overloads; specify " +
+            $"parameter_count or parameter_types to disambiguate: {Spans}.Initial(IEnumerable<char>), {Spans}.Initial(ReadOnlySpan<char>).",
+            text);
+    }
+
+    // A string converts to no read-only span of another element and to no Span<char>, and C# 14
+    // converts nothing to a receiver passed by ref, as Tally's is.
+    [Theory]
+    [InlineData("System.String", "CountOf", "System.String")]
+    [InlineData("System.String", "Checksum", "System.String")]
+    [InlineData("System.String", "Tally", "System.String")]
+    [InlineData("System.Span`1", "Tally", "System.Span<>")]
+    public async Task Decompile_ThroughAStringOrASpan_AMethodForASpanItDoesNotConvertTo_IsNotFound(
+        string typeName, string memberName, string display)
+    {
+        var (isError, text) = await CallTool("decompile", new()
+        {
+            ["assembly"] = _modernUserPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+        });
+
+        Assert.True(isError);
+        Assert.Equal(
+            $"Error: ArgumentException: {display} is not defined in this assembly; it comes from System.Runtime, Version=10.0.0.0.",
+            text);
     }
 
     [Fact]

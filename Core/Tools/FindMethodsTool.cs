@@ -60,7 +60,8 @@ public static class FindMethodsTool
             parameter_count, @namespace, resolvedDeclaringType, type_name_contains,
             accessibility, includeGenerated, leftOut);
 
-        return FormatResults(matches, limit, ListOutput.NotShown(leftOut, accessibility, matches.Count == 0));
+        return FormatResults(matches, limit, ListOutput.Notes(
+            ListOutput.NotShown(leftOut, accessibility, matches.Count == 0), host.NotCheckedDeclarations));
     }
 
     private static List<IMethod> ScanAssembly(

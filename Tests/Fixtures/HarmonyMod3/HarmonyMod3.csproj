@@ -2,10 +2,7 @@
 
   <!--
     Test-only fixture: the lookups Harmony 3.0 adds, which find the code the
-    compiler generates for a method. Harmony 3.0 had no release on 2026-10-30,
-    so this project compiles against its release candidate 3.0.0-rc.4 and
-    HarmonyMod against the newest release, 2.4.3. Once 3.0 is released, this
-    project moves to it.
+    compiler generates for a method, and its inner patches.
   -->
 
   <PropertyGroup>
@@ -16,7 +13,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Lib.Harmony" Version="3.0.0-rc.4" />
+    <PackageReference Include="Lib.Harmony" Version="3.0.0-rc.4">
+      <Hold>
+        Harmony 3.0 had only release candidates on 2026-12-11, rc.10 the newest, and this
+        fixture stays on the one it was written against rather than following each, until
+        3.0's first release, which check-updates.ps1 then lists as a version to decide.
+      </Hold>
+    </PackageReference>
   </ItemGroup>
 
 </Project>

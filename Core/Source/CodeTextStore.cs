@@ -34,7 +34,7 @@ namespace ILens;
 public sealed class CodeTextStore(long maxBytes)
 {
     private readonly object _lock = new();  // guards everything below and the contents of every AssemblyText
-    private readonly Dictionary<string, AssemblyText> _byPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AssemblyText> _byPath = new(PathGuard.PathComparer);
     private long _bytes;   // the packed bytes of every text in _byPath
     private long _clock;   // counts searches, to tell which assembly was searched longest ago
 

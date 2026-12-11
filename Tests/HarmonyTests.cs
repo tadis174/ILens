@@ -15,8 +15,9 @@ namespace Tests;
 /// lookups of methods, properties, events and constructors of other
 /// assemblies' classes, Harmony 2.4's among them, and the members a transpiler
 /// names to Harmony's helpers, by text or in a lambda). HarmonyMod3 holds the
-/// lookups only Harmony 3.0 has. The shared server cannot load HarmonyLib, the
-/// second server can.
+/// lookups and the inner patches only Harmony 3.0 has, and ModernUser, built for
+/// .NET 10, lookups that name native-sized integers. The shared server cannot
+/// load HarmonyLib, the second server can.
 /// </summary>
 public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixture<ReferencesServerFixture>
 {
@@ -43,7 +44,7 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
     // declaration shortens it. A line several lookups or calls give stands once.
     private static readonly string[] FixtureDependencies =
     [
-        "373 dependencies:",
+        "401 dependencies:",
         "Method ? <- HarmonyMod.DelegatePatches.Make [HarmonyDelegate]",
         // One of two methods made for one of two type arguments: which goes with which is not known.
         "Postfix ? <- HarmonyMod.GenericLookups.AfterAny [PatchCall in HarmonyMod.GenericLookups.Apply]",
@@ -51,6 +52,9 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         // finds names nothing the scanner can read, and so does one a TargetMethod returns, below,
         // which keeps its line beside the patch line's '?'.
         "Method ? <- HarmonyMod.Harmony24Lookups.Use [GetMethodByModuleAndToken]",
+        // Harmony 2.4's inner patches, named so, have nothing that names the call they patch.
+        "Member ? <- HarmonyMod.InnerByName.InnerPostfix [Infix]",
+        "Member ? <- HarmonyMod.InnerByName.InnerPrefix [Infix]",
         // A loop over a class's subclasses, over values the code is given, or over a list a call may
         // add to leaves the target unread; the label names the member to look at, and ×3 the three
         // calls the one line stands for, whose targets may differ.
@@ -98,20 +102,31 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         "Field ?.count <- HarmonyMod.TwiceAppliedPatch.CountOf [AccessToolsField] ×2",
         "Field ?.count <- HarmonyMod.UnreadInjectedFieldPatch.Prefix [Injected]",
         "Field ?.x <- HarmonyMod.PartlyReadFields.Read [TraverseField]",
+        "Method Elsewhere.Box.<>c.Run <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
+        "Method Elsewhere.Box.<Run>d__5.MoveNext <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
         // A generic class named as text without type arguments, through TypeByName, AccessTools.Method's
         // and AccessTools.Field's text and HarmonyPatch's string target, reads in C#'s unbound form, and so
         // does a class nested in it, named with '+' or through AccessTools.Inner.
         "Postfix Elsewhere.Box<,>.Run <- HarmonyMod.ReflectionNamePatches.MethodText [PatchCall in HarmonyMod.ReflectionNamePatches.Apply]",
+        "Method Elsewhere.Box<>.Lid.Close <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
         "Postfix Elsewhere.Box<>.Lid.Close <- HarmonyMod.ReflectionNamePatches.InnerText [PatchCall in HarmonyMod.ReflectionNamePatches.Apply]",
         "Postfix Elsewhere.Box<>.Lid.Open <- HarmonyMod.ReflectionNamePatches.PlusText [PatchCall in HarmonyMod.ReflectionNamePatches.Apply]",
         "Postfix Elsewhere.Box<>.Run <- HarmonyMod.ReflectionNamePatches.TypeByNameText [PatchCall in HarmonyMod.ReflectionNamePatches.Apply]",
         "Prefix Elsewhere.Box<>.Run <- HarmonyMod.TextTargetGenericPatch.Prefix [StringTargeted]",
         "Field Elsewhere.Box<>.count <- HarmonyMod.ReflectionNamePatches.Count [AccessToolsField]",
+        // A text that names no class reads as written: one whose type arguments the count in its
+        // class's name does not account for, more or fewer, one the grammar refuses, and one C#
+        // writes with a comma between its type arguments, which the grammar reads as a qualifier.
+        "Method Elsewhere.Box`1[[System.Int32],[System.String]].Run <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
+        "Method Elsewhere.Foo<.Run <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
+        "Method Elsewhere.Gap,.Run <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
         // A class nested in a class of an assembly the mod does not reference, named as text, reads
         // by its own name.
         "Postfix Elsewhere.Outer.Part.Join(Part) <- HarmonyMod.UnreadNestedLookups.Elsewhere [PatchCall in HarmonyMod.UnreadNestedLookups.Apply]",
         // A type named as text is passed by reference as ref and the name the text gives it.
         "Method Elsewhere.Outer.Swap(ref Gadget) <- HarmonyMod.ByReferenceLookups.ReadText [AccessToolsMethod]",
+        "Method Elsewhere.Pair<int, string>.Run <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
+        "Method Elsewhere.Pair`2[[System.Int32]].Run <- HarmonyMod.GeneratedNameLookups.Apply [AccessToolsMethod]",
         // A Traverse receiver is read past the casts ILSpy writes around it, and its class is the
         // one the decompiler gives the object: the type of the field info, the class an as cast
         // names, which ILSpy writes as a conditional when it cannot load that class.
@@ -423,7 +438,13 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         "Prefix HarmonyMod.TargetO<int>.Slot<string>.Fill <- HarmonyMod.GenericNestedPatch.Prefix [TypedAttribute]",
         "Prefix HarmonyMod.TargetP..ctor(Dictionary<int, string>.Enumerator) <- HarmonyMod.ConstructedNestedConstructorPatch.Prefix [TypedAttribute]",
         "Prefix HarmonyMod.TargetP..ctor(TargetO<int>.Slot<string>) <- HarmonyMod.GenericNestedConstructorPatch.Prefix [TypedAttribute]",
+        // A class nested in a framework class, which an attribute without MethodType names, keeps its
+        // namespace and the classes around it: as a parameter type here, and as the target of
+        // KeyCollection.CopyTo and KeysCollection.Get below.
+        "Prefix HarmonyMod.TargetP.Take(Dictionary<int, string>.Enumerator) <- HarmonyMod.NestedParameterPatch.Prefix [TypedAttribute]",
         "Postfix HarmonyMod.TargetP.Take(Dictionary<int, string>.Enumerator) <- HarmonyMod.ReflectionNamePatches.ConstructedParameter [PatchCall in HarmonyMod.ReflectionNamePatches.Apply]",
+        "Prefix HarmonyMod.TargetQ..ctor(List<int[,]>) <- HarmonyMod.GeneratedNameLookups.GridText [PatchCall in HarmonyMod.GeneratedNameLookups.Apply]",
+        "Prefix HarmonyMod.TargetQ..ctor(List<int[,]>) <- HarmonyMod.GridArgumentConstructorPatch.Prefix [TypedAttribute]",
         // A patch two Harmony.Patch calls apply to a method that takes a generic struct's nullable
         // type stands once, and without a count, since a '?' after '>' is no part not read either.
         "Postfix HarmonyMod.TwiceAppliedPatch.Take(KeyValuePair<int, int>?) <- HarmonyMod.TwiceAppliedPatch.AfterAny [PatchCall in HarmonyMod.TwiceAppliedPatch.Apply]",
@@ -456,6 +477,9 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         "Postfix System.AppDomain.remove_TypeResolve <- HarmonyMod.ExternalPatchCalls.After [PatchCall in HarmonyMod.ExternalPatchCalls.Apply]",
         "Method System.AppDomain.remove_UnhandledException <- HarmonyMod.Harmony24Lookups.Use [EventRemover]",
         "Method System.Array.Empty<int> <- HarmonyMod.TranspilerHelpers.Transpiler [Call]",
+        // A patch attribute's argument kinds: Pointer reads T*, and Ref and Out read ref T, as in
+        // Int32.TryParse and Interlocked.Increment below.
+        "Prefix System.Buffer.MemoryCopy(void*, void*, long, long) <- HarmonyMod.PointerKindPatch.Prefix [Attribute]",
         // A helper keeps the method it looks up in a field and returns the field: the scan reads the
         // field through the assignment before the return, with the class the call passes.
         "Postfix System.Collections.ArrayList.TrimToSize <- HarmonyMod.KeptLookups.AfterAny [PatchCall in HarmonyMod.KeptLookups.Apply]",
@@ -465,6 +489,7 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         "Prefix System.Collections.Generic.Dictionary<,>.Enumerator.MoveNext <- HarmonyMod.UnboundNestedPatch.Prefix [Attribute]",
         "Prefix System.Collections.Generic.Dictionary<int, string>.Enumerator.MoveNext <- HarmonyMod.ConstructedNestedPatch.Prefix [Attribute]",
         "Postfix System.Collections.Generic.Dictionary<int, string>.Enumerator.MoveNext <- HarmonyMod.ReflectionNamePatches.ConstructedTarget [PatchCall in HarmonyMod.ReflectionNamePatches.Apply]",
+        "Prefix System.Collections.Generic.Dictionary<int, string>.KeyCollection.CopyTo <- HarmonyMod.FrameworkNestedPatch.Prefix [Attribute]",
         // A parameter type MakeByRefType makes is written ref T, which the method declares out here.
         "Method System.Collections.Generic.Dictionary<string, int>.TryGetValue(string, ref int) <- HarmonyMod.ByReferenceLookups.Read [GetMethod]",
         "Prefix System.Collections.Generic.List<>.Clear <- HarmonyMod.UnboundGenericPatch.Prefix [Attribute]",
@@ -483,6 +508,7 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         "Method System.Collections.Generic.List<int>.set_Item <- HarmonyMod.MemberLookups.Use [DeclaredIndexerSetter]",
         "Prefix System.Collections.Generic.List<int>.set_Item(int, ?) <- HarmonyMod.ExternalIndexerSetterPatch.Prefix [TypedAttribute]",
         "Method System.Collections.Generic.List<int>.set_Item(int, ?) <- HarmonyMod.MemberLookups.Use [IndexerSetter]",
+        "Prefix System.Collections.Specialized.NameObjectCollectionBase.KeysCollection.Get <- HarmonyMod.FrameworkNestedInPlainClassPatch.Prefix [Attribute]",
         "Method System.Console.Beep <- HarmonyMod.DelegatePatches.Before [Injected]",
         "Event System.Console.CancelKeyPress <- HarmonyMod.MemberLookups.Use [GetEvent]",
         // A method a lambda names to CodeInstruction.Call, CodeMatch.Calls or CodeMatch's constructor
@@ -494,6 +520,8 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         "Method System.Console.add_CancelKeyPress <- HarmonyMod.Harmony24Lookups.Use [DeclaredEvent]",
         "Prefix System.Console.remove_CancelKeyPress <- HarmonyMod.EventTargetPatch.Prefix [TargetMethod]",
         "Method System.Convert.ToInt32(string) <- HarmonyMod.TranspilerHelpers.Transpiler [Call]",
+        "Method System.Convert.ToString(string, int) <- HarmonyMod.ConditionalParameterTypes.Use [AccessToolsMethod]",
+        "Method System.Convert.ToString(string, long) <- HarmonyMod.ConditionalParameterTypes.Use [AccessToolsMethod]",
         "Field System.DBNull.Value <- HarmonyMod.TranspilerHelpers.Matches [LoadsField]",
         // A framework class named as text is found, and the class nested in it read.
         "Postfix System.Environment.GetFolderPath(SpecialFolder) <- HarmonyMod.UnreadNestedLookups.Framework [PatchCall in HarmonyMod.UnreadNestedLookups.Apply]",
@@ -511,12 +539,21 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         // and in a Harmony.Patch call, by typeof and in the extension spelling.
         "Method System.IO.FileStream.Finalize <- HarmonyMod.Harmony24Lookups.Use [AccessToolsFinalizer]",
         "Postfix System.IO.FileStream.Finalize <- HarmonyMod.Harmony24PatchCalls.After [PatchCall in HarmonyMod.Harmony24PatchCalls.Apply]",
+        // An inner patch is listed with its own kind and the method it patches a call inside.
+        "InnerPostfix System.IO.Path.GetFullPath(string) <- HarmonyMod.InnerByName.InnerPostfix [Attribute]",
+        "InnerPrefix System.IO.Path.GetFullPath(string) <- HarmonyMod.InnerByName.InnerPrefix [Attribute]",
+        "Prefix System.IO.Path.GetFullPath(string) <- HarmonyMod.InnerByName.Prefix [Attribute]",
         "Postfix System.IO.Stream.CopyToAsync(Stream) (Async) <- HarmonyMod.Harmony24PatchCalls.After [PatchCall in HarmonyMod.Harmony24PatchCalls.Apply]",
         // A type not read stays '?' when passed by reference.
         "Method System.Int32.TryParse(string, ?) <- HarmonyMod.ByReferenceLookups.ReadUnread [GetMethod]",
+        // A lambda's method carries the keyword its declaration has, and a type named as text with
+        // '&' reads ref T, as in Interlocked.Decrement below.
+        "Method System.Int32.TryParse(string, out int) <- HarmonyMod.ByReferenceRoutes.Use [GetMethodInfo]",
         "Prefix System.Int32.TryParse(string, ref int) <- HarmonyMod.ByReferenceTargetPatch.Prefix [TargetMethod]",
+        "Postfix System.Int32.TryParse(string, ref int) <- HarmonyMod.OutKindPatch.Postfix [Attribute]",
         // A method lookup the code makes generic right at the call names the type arguments.
         "Method System.Linq.Enumerable.Cast<string> <- HarmonyMod.GenericLookups.Use [GetMethod]",
+        "Method System.Math.Max(?, ?) <- HarmonyMod.ConditionalParameterTypes.Use [GetMethod]",
         // Lookups of a static constructor made to call what they find. A flag no call passes gives
         // both constructors, and with parameter types only the instance one, which can take them.
         "Method System.Random..cctor <- HarmonyMod.StaticConstructorLookups.Read [AccessToolsConstructor]",
@@ -625,6 +662,12 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         // The accessor of a property looked up, passed to Harmony.Patch: the property lookup has no line.
         "Postfix System.Text.StringBuilder.set_Length <- HarmonyMod.ExternalPatchCalls.After [PatchCall in HarmonyMod.ExternalPatchCalls.Apply]",
         "Method System.Text.StringBuilder.set_Length <- HarmonyMod.MemberLookups.Use [DeclaredPropertySetter]",
+        "Method System.Threading.Interlocked.Decrement(ref int) <- HarmonyMod.ByReferenceRoutes.Use [AccessToolsMethod]",
+        // A generic type's name as text reads by reference, though commas between its type arguments
+        // come before its '&'.
+        "Method System.Threading.Interlocked.Exchange(ref Dictionary<string, int>, Dictionary<string, int>) <- HarmonyMod.ByReferenceRoutes.Use [AccessToolsMethod]",
+        "Method System.Threading.Interlocked.Exchange(ref int, int) <- HarmonyMod.ByReferenceRoutes.Use [GetMethodInfo]",
+        "Prefix System.Threading.Interlocked.Increment(ref int) <- HarmonyMod.RefKindPatch.Prefix [Attribute]",
         "Field System.Type.Missing <- HarmonyMod.TranspilerHelpers.Matches [StoresField]",
         "Method System.Version..cctor <- HarmonyMod.StaticConstructorLookups.Use [GetConstructor]",
         "Method System.Version..cctor <- HarmonyMod.StaticConstructorLookups.Use [GetConstructors]",
@@ -751,11 +794,18 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
     }
 
     [Fact]
-    public async Task FindHarmonyDependencies_OnHarmony3Lookups_NamesTheMethodWithTheKindOfGeneratedCode()
+    public async Task FindHarmonyDependencies_OnHarmony3_NamesGeneratedCodeByItsKindAndWhatAnInnerPatchPatches()
     {
         // Harmony 3.0's lookups of a method's lambdas, a local function and a state machine's MoveNext
         // name the method with the kind after it, and the lookup of the method adds no line of its
-        // own; made to call what they find, they leave the line of the lookup inside them.
+        // own; made to call what they find, they leave the line of the lookup inside them. An inner
+        // patch, which [HarmonyInfix] makes of a prefix, postfix or finalizer, is listed with its own
+        // kind, beside a line for the member whose use inside the target it patches: Infix for a
+        // method, an accessor, with the index types an indexer's carries, or a constructor, InfixRead
+        // or InfixWrite for a field, and none for a constant. One named so without the attribute has
+        // nothing that names the member. Its ___name parameter names a field of the class whose
+        // member it patches the use of, or with [HarmonyOuter] of the class it patches, and its
+        // delegate parameter a method, as any patch's do.
         string text = await CallToolText("find_harmony_dependencies", new()
         {
             ["assembly"] = Path.Combine(Path.GetDirectoryName(_harmonyModPath)!, "HarmonyMod3.dll"),
@@ -763,18 +813,70 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
 
         Assert.Equal(
         [
-            "11 dependencies:",
+            "39 dependencies:",
+            "Member ? <- HarmonyMod3.InnerFinalizerByName.InnerFinalizer [Infix]",
+            "Method HarmonyMod3.Counter.Bump <- HarmonyMod3.InfixInjections.Prefix [Infix]",
+            "Field HarmonyMod3.Counter.count <- HarmonyMod3.InfixFieldWrite.Postfix [InfixWrite]",
+            "Field HarmonyMod3.Counter.count <- HarmonyMod3.InfixInjections.Prefix [Injected]",
+            "Method System.Collections.Generic.List<int>.get_Item(int) <- HarmonyMod3.InfixIndexer.Prefix [Infix]",
+            "Method System.Collections.Generic.List<int>.set_Item(int, ?) <- HarmonyMod3.InfixIndexer.Postfix [Infix]",
+            "Method System.Console.Beep <- HarmonyMod3.InfixInjections.Prefix [Injected]",
             "Postfix System.Console.ReadLine (Lambdas) <- HarmonyMod3.PatchCalls.After [PatchCall in HarmonyMod3.PatchCalls.Apply]",
+            "Method System.Console.set_Title <- HarmonyMod3.InfixSetter.Prefix [Infix]",
             "Method System.Environment.GetEnvironmentVariables <- HarmonyMod3.Calls.Use [AccessToolsMethod]",
+            "Method System.Environment.get_NewLine <- HarmonyMod3.InfixGetter.Finalizer [Infix]",
             "Method System.IO.Directory.EnumerateDirectories(string) <- HarmonyMod3.Calls.Use [AccessToolsMethod]",
             "Postfix System.IO.Directory.EnumerateFiles(string) (StateMachine) <- HarmonyMod3.StateMachinePatch.Postfix [TargetMethod]",
             "Prefix System.IO.File.Copy (LocalFunction ?) <- HarmonyMod3.UnknownNamePatch.Prefix [TargetMethod]",
             "Prefix System.IO.File.ReadAllBytes (LocalFunction Fill(byte[], int)) <- HarmonyMod3.LocalFunctionTypesPatch.Prefix [TargetMethod]",
+            "InnerPostfix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixArgumentKinds.AfterParse [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixCall.Prefix [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixConstant.Prefix [Attribute]",
+            "InnerPostfix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixConstructor.Postfix [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixFieldRead.Prefix [Attribute]",
+            "InnerPostfix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixFieldWrite.Postfix [Attribute]",
+            "InnerFinalizer System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixGetter.Finalizer [Attribute]",
+            "InnerPostfix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixIndexer.Postfix [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixIndexer.Prefix [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixInjections.Prefix [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixParameterlessConstructor.Prefix [Attribute]",
+            "InnerPrefix System.IO.File.ReadAllText(string) <- HarmonyMod3.InfixSetter.Prefix [Attribute]",
+            "InnerFinalizer System.IO.File.ReadAllText(string) <- HarmonyMod3.InnerFinalizerByName.InnerFinalizer [Attribute]",
             "Prefix System.IO.File.ReadAllText(string) (LocalFunction Read) <- HarmonyMod3.LocalFunctionPatch.Prefix [TargetMethod]",
             "Prefix System.IO.File.ReadLines(string) (Lambdas) <- HarmonyMod3.LambdasPatch.Prefix [TargetMethods]",
             "Postfix System.IO.File.ReadLines(string) (StateMachine) <- HarmonyMod3.PatchCalls.After [PatchCall in HarmonyMod3.PatchCalls.Apply]",
             "Postfix System.IO.File.WriteAllText(string, string) (LocalFunction Write) <- HarmonyMod3.PatchCalls.After [PatchCall in HarmonyMod3.PatchCalls.Apply]",
+            "Field System.IO.File.path <- HarmonyMod3.InfixInjections.Prefix [Injected]",
             "Method System.IO.Path.Combine(string, string) <- HarmonyMod3.Calls.Use [AccessToolsMethod]",
+            "Method System.IO.Path.GetFullPath(string) <- HarmonyMod3.InfixCall.Prefix [Infix]",
+            "Method System.Int32.TryParse(string, ref int) <- HarmonyMod3.InfixArgumentKinds.AfterParse [Infix]",
+            "Method System.Object..ctor() <- HarmonyMod3.InfixParameterlessConstructor.Prefix [Infix]",
+            "Field System.String.Empty <- HarmonyMod3.InfixFieldRead.Prefix [InfixRead]",
+            "Method System.Text.StringBuilder..ctor(string) <- HarmonyMod3.InfixConstructor.Postfix [Infix]",
+        ], text.Split('\n'));
+    }
+
+    [Fact]
+    public async Task FindHarmonyDependencies_OnAnAssemblyBuiltForNet10_WritesANativeIntegerAsABuildForAnOlderFrameworkDoes()
+    {
+        // The decompiler reads System.IntPtr and System.UIntPtr as nint and nuint all through an
+        // assembly built for .NET 7 or later, and as the classes in a build for an older framework.
+        // A lookup reads alike in both: nint as a parameter type and a type argument, System.IntPtr
+        // as a class. One inside an array's class keeps nint, where the older build reads
+        // System.IntPtr[]: ILSpy builds an array only of parts of one type system.
+        string text = await CallToolText("find_harmony_dependencies", new()
+        {
+            ["assembly"] = Path.Combine(Path.GetDirectoryName(_harmonyModPath)!, "ModernUser.dll"),
+        });
+
+        Assert.Equal(
+        [
+            "5 dependencies:",
+            "Method System.Action..ctor(object, nint) <- ModernUser.NativeLookups.Use [GetConstructor]",
+            "Method System.IntPtr.Parse(string) <- ModernUser.NativeLookups.Use [GetMethod]",
+            "Method System.Linq.Enumerable.Empty<nuint> <- ModernUser.NativeLookups.Use [GetMethod]",
+            "Method System.Runtime.InteropServices.Marshal.ReadByte(nint) <- ModernUser.NativeLookups.Use [GetMethod]",
+            "Method nint[].Clone <- ModernUser.NativeLookups.Use [GetMethod]",
         ], text.Split('\n'));
     }
 
@@ -799,7 +901,7 @@ public sealed class HarmonyTests : IClassFixture<ILensServerFixture>, IClassFixt
         });
 
         Assert.Equal(
-            FixtureDependencies.Take(3).Append("... (371 more; raise limit to see all)"),
+            FixtureDependencies.Take(3).Append("... (399 more; raise limit to see all)"),
             text.Split('\n'));
     }
 

@@ -104,7 +104,7 @@ public sealed class AttributeConstructorTests : IClassFixture<ILensServerFixture
         },
         {
             Stamp, [], "call_sites",
-            $"No calls to {Stamp}..ctor()\nNot shown: 1 use as an attribute; used_by lists them"
+            $"No calls to {Stamp}..ctor()\nNot shown: 1 use as an attribute; used_by lists it"
         },
         { Stamp, ["string"], "call_sites", $"No calls to {Stamp}..ctor(string)" },
         // Every overload at once.

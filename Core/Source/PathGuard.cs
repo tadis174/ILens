@@ -28,8 +28,10 @@ public sealed class PathGuard
     public PathGuard(IEnumerable<string> allowedRoots)
     {
         AllowedRoots = allowedRoots
-            .Select(r => Path.GetFullPath(r)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .Select(r => Path.GetFullPath(r) is var full
+                && full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) is { Length: > 0 } trimmed
+                    ? trimmed
+                    : full)  // the file system's own root, "/", keeps its one character
             .ToList();
 
         foreach (var root in AllowedRoots)
@@ -49,6 +51,21 @@ public sealed class PathGuard
             .ToList();
     }
 
+    /// <summary>
+    /// How two paths compare, here and wherever the server keys or matches files by their path:
+    /// without regard to case on Windows, whose file systems ignore it, and exactly elsewhere,
+    /// where a name in another case can be another folder. The exact comparison is the safe side
+    /// on macOS as well, whose default file system ignores case: it can refuse a path written in
+    /// another case than its root, but never admit another folder. It costs on macOS that one file
+    /// asked for in two spellings is opened, and counted against the budget, twice.
+    /// </summary>
+    public static StringComparison PathComparison { get; } =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>The comparer of <see cref="PathComparison"/>, for sets and dictionaries of paths.</summary>
+    public static StringComparer PathComparer { get; } =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     /// <summary>The roots as they were given, which is how the server names them to a client.</summary>
     public IReadOnlyList<string> AllowedRoots { get; }
 
@@ -64,7 +81,7 @@ public sealed class PathGuard
         /// a refusal after its link was moved cannot be understood without the folder allowed.
         /// </summary>
         public override string ToString() =>
-            Given.Equals(Resolved, StringComparison.OrdinalIgnoreCase) ? Given : $"{Given} (resolved: {Resolved})";
+            Given.Equals(Resolved, PathComparison) ? Given : $"{Given} (resolved: {Resolved})";
     }
 
     /// <summary>
@@ -153,7 +170,8 @@ public sealed class PathGuard
     /// <summary>
     /// Whether the decompiler may look for a reference or a module by <paramref name="name"/>:
     /// only by a plain file name, one that is not empty, not <c>.</c> or <c>..</c>, and holds no
-    /// character Windows forbids in a file name, which covers both slashes and the colon. The
+    /// character the system forbids in a file name: on Windows both slashes and the colon, and
+    /// elsewhere the slash, the one separator there. The
     /// reference search joins the name with each folder it searches and asks whether the file
     /// exists before anything checks the path, so a name that is a path would lead it to that
     /// path: outside every root, or onto a share on another computer, which Windows then connects
@@ -243,10 +261,13 @@ public sealed class PathGuard
 
     private static bool IsUnderRoot(string normalizedPath, string normalizedRoot)
     {
-        if (normalizedPath.Equals(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+        if (normalizedPath.Equals(normalizedRoot, PathComparison))
             return true;
 
-        var prefix = normalizedRoot + Path.DirectorySeparatorChar;
-        return normalizedPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        // The file system's own root, "/", ends with its separator already.
+        var prefix = normalizedRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? normalizedRoot
+            : normalizedRoot + Path.DirectorySeparatorChar;
+        return normalizedPath.StartsWith(prefix, PathComparison);
     }
 }

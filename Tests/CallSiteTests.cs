@@ -55,6 +55,26 @@ public sealed class CallSiteTests : IClassFixture<ILensServerFixture>
             text);
     }
 
+    // No call passes text anything but its default, so the header lists nothing and is a
+    // sentence of its own, without the colon that introduces the calls.
+    [Fact]
+    public async Task FindCallSites_NonDefaultOnly_WhereNoCallPassesAnotherValue_EndsTheHeaderWithoutAColon()
+    {
+        string text = await CallToolText("analyze", new()
+        {
+            ["assembly"] = _callShapesPath,
+            ["type_name"] = "CallShapes.Mailbox",
+            ["member_name"] = "Send",
+            ["kind"] = "call_sites",
+            ["parameter_name"] = "text",
+            ["non_default_only"] = true,
+        });
+
+        Assert.Equal(
+            "0 of 7 calls to CallShapes.Mailbox.Send(string, string, int, bool) pass text other than its default null",
+            text);
+    }
+
     [Fact]
     public async Task FindCallSites_ByParameter_ShowsEveryArgumentAndMarksDefaults()
     {
@@ -498,25 +518,26 @@ public sealed class CallSiteTests : IClassFixture<ILensServerFixture>
 
     // What stays unread is counted in one sentence with the members beneath it: the creation of
     // a delegate, which calls the delegate's constructor, and the true operator of a condition.
+    // The header lists no call, so it takes no colon.
     // The count says how many calls the answer did not look at, also when the limit shows no
     // member, and a member's own count is written unless it is its one call.
     [Theory]
     [InlineData("Rate", ".ctor", null,
-        "0 calls to " + Forms + "Rate..ctor(object, nint):\n" +
+        "0 calls to " + Forms + "Rate..ctor(object, nint)\n" +
         "Not shown: 3 calls in 2 members, which the decompiled C# does not show as a call:\n" +
         "  " + Forms + "Rates.One()\n" +
         "  " + Forms + "Rates.Two(): 2 of 2")]
     [InlineData("Rate", ".ctor", 1,
-        "0 calls to " + Forms + "Rate..ctor(object, nint):\n" +
+        "0 calls to " + Forms + "Rate..ctor(object, nint)\n" +
         "Not shown: 3 calls in 2 members, which the decompiled C# does not show as a call:\n" +
         "  " + Forms + "Rates.One()\n" +
         "... (1 more; raise limit to see all)")]
     [InlineData("Rate", ".ctor", 0,
-        "0 calls to " + Forms + "Rate..ctor(object, nint):\n" +
+        "0 calls to " + Forms + "Rate..ctor(object, nint)\n" +
         "Not shown: 3 calls in 2 members, which the decompiled C# does not show as a call:\n" +
         "... (2 more; raise limit to see all)")]
     [InlineData("Coin", "op_True", null,
-        "0 calls to " + Forms + "Coin.op_True(Coin):\n" +
+        "0 calls to " + Forms + "Coin.op_True(Coin)\n" +
         "Not shown: 1 call in 1 member, which the decompiled C# does not show as a call:\n" +
         "  " + Forms + "Sums.IfSet(Coin)")]
     public async Task FindCallSites_CountsTheCallsItCannotRead_WithTheirMembersUnderTheLimit(

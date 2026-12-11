@@ -7,8 +7,10 @@ namespace Tests;
 /// <see cref="ZeroRankAssembly"/> writes: in the signature of a member reference, and as the type
 /// specification that is the class of an array's constructor and Get. The decompiler's type
 /// system cannot build such an array, and every pass over the method bodies takes such a row as
-/// naming nothing and reads on. The runtime finds no method for such a reference and rejects
-/// such an array as a bad image, so the code names nothing there that could run.
+/// naming no method it can resolve and reads on. The runtime finds no method for such a reference
+/// and rejects such an array as a bad image, so the code names nothing there that could run; the
+/// answers that list what code names still name the reference's member, Grid.Fill, with (?) for
+/// the parameters they cannot read, and no parameter hint picks it.
 /// </summary>
 public sealed class ZeroRankTests : IClassFixture<ILensServerFixture>
 {
@@ -48,17 +50,20 @@ public sealed class ZeroRankTests : IClassFixture<ILensServerFixture>
     }
 
     // Use calls Fill through the reference of rank 0, and Make the array's constructor and Get,
-    // whose class is the specification of rank 0; both call Helper as well.
+    // whose class is the specification of rank 0; both call Helper as well. The reference names
+    // Fill of the class Grid, which uses names with (?) for the parameters it cannot read; the
+    // specification names no class.
     [Theory]
-    [InlineData("Use")]
-    [InlineData("Make")]
-    public async Task WhatAMethodUses_LeavesOutARowOfRankZero(string memberName)
+    [InlineData("Use", "2 symbols used by ZeroRank.User.Use() [declared]:\nZeroRank.Grid.Fill(?)\nZeroRank.User.Helper()")]
+    [InlineData("Make", "1 symbol used by ZeroRank.User.Make() [declared]:\nZeroRank.User.Helper()")]
+    public async Task WhatAMethodUses_NamesARowOfRankZeroWithoutItsParameters_WhereItsClassCanBeRead(
+        string memberName, string expected)
     {
         var path = ZeroRankAssembly.Write();
         try
         {
             Assert.Equal(
-                $"1 symbol used by ZeroRank.User.{memberName}() [declared]:\nZeroRank.User.Helper()",
+                expected,
                 await CallToolText("analyze", new()
                 {
                     ["assembly"] = path,
@@ -66,6 +71,36 @@ public sealed class ZeroRankTests : IClassFixture<ILensServerFixture>
                     ["member_name"] = memberName,
                     ["kind"] = "uses",
                 }));
+        }
+        finally
+        {
+            ZeroRankAssembly.TryDelete(path);
+        }
+    }
+
+    // Grid lies in a library the test does not write, so the assembly's references are all that
+    // name its Fill: the reference whose signature cannot be read, which used_by writes with (?)
+    // for its parameters, as uses does. No hint of parameters fits a list that cannot be read,
+    // so each answers that no overload matches.
+    [Fact]
+    public async Task WhoUsesAMethodNamedThroughARowOfRankZero_WritesItWithoutItsParameters()
+    {
+        var path = ZeroRankAssembly.Write();
+        try
+        {
+            var arguments = new Dictionary<string, object?>
+            {
+                ["assembly"] = path,
+                ["type_name"] = "ZeroRank.Grid",
+                ["member_name"] = "Fill",
+                ["kind"] = "used_by",
+            };
+            Assert.Equal("1 user of ZeroRank.Grid.Fill(?):\nZeroRank.User.Use()", await CallToolText("analyze", arguments));
+            foreach (var count in new[] { 0, 1 })
+                Assert.Equal(
+                    $"Error: ArgumentException: No overload of 'Fill' on ZeroRank.Grid matches {count} parameter(s). " +
+                    "Available: ZeroRank.Grid.Fill(?).",
+                    await CallToolError("analyze", new(arguments) { ["parameter_count"] = count }));
         }
         finally
         {

@@ -133,6 +133,8 @@ public static class ListMembersTool
         if (unread != null)
             sb.Append('\n').Append(
                 $"Not shown: what {unread.AndBaseTypes} declare; {unread.Reason}");
+        if (lease.Host.NotCheckedDeclarations is { } notChecked)
+            sb.Append('\n').Append(notChecked);
 
         return sb.ToString();
     }

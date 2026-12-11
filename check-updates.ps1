@@ -7,7 +7,9 @@
 # has a version above the one referenced, the newest stable one, or for a
 # reference to a prerelease the newest prerelease. A reference with a <Hold>
 # element in its project file is listed as held, with the element's text as the
-# reason why it stays.
+# reason why it stays. A reference to a prerelease that a release has passed is
+# listed with that release, held or not, since a hold on a prerelease covers the
+# later prereleases and not the release they lead to.
 #
 # Library behavior: every remark under Core/ that says "Library behavior, read
 # in <package> <version>:" names what the code rests on, the package and the
@@ -60,8 +62,17 @@ foreach ($rel in (& git -C $repoRoot ls-files '*.csproj' '*.vbproj')) {
         $latest = if ($requested -like '*-*') { $prerelease[$reference.Include] } else { $stable[$reference.Include] }
         if (-not $latest -or $latest -eq $requested) { continue }
         $listed++
+        # For a reference to a prerelease, the listing without prereleases names the newest
+        # release above it, and no version while every release lies below it (.NET SDK 10.0.404,
+        # measured on 2026-12-11 with Lib.Harmony 2.3.0-prerelease.7 and 3.0.0-rc.4).
+        $release = if ($requested -like '*-*') { $stable[$reference.Include] }
         $hold = $reference.SelectSingleNode('Hold')
-        if ($hold) {
+        if ($release) {
+            $newest = if ($latest -ne $release) { ", newest $latest" } else { '' }
+            Write-Host "  $rel`: $($reference.Include) $requested, release $release available$newest"
+            $toDecide = $true
+        }
+        elseif ($hold) {
             Write-Host "  $rel`: $($reference.Include) $requested, $latest available, held: $(($hold.InnerText -replace '\s+', ' ').Trim())"
         }
         else {

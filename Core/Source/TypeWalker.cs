@@ -346,15 +346,53 @@ public static class TypeWalker
     private static bool IsObject(ITypeDefinition type) => type.FullName == "System.Object";
 
     /// <summary>
+    /// Whether <paramref name="method"/> extends a type: an extension method, a static method
+    /// with ExtensionAttribute, or a method the compiler made of a member of a C# 14 extension
+    /// block that carries no such attribute, a property's accessor or a static member
+    /// (<see cref="BlockMemberOf"/>).
+    /// </summary>
+    public static bool IsExtension(IMethod method) =>
+        method.IsExtensionMethod || BlockMemberOf(method) is not null;
+
+    /// <summary>
+    /// The member of a C# 14 extension block the compiler made <paramref name="method"/> of,
+    /// where the method carries no ExtensionAttribute: the accessor of a block's property, or a
+    /// block's static member. Null for any other method, an instance method of a block included,
+    /// which carries the attribute and is an extension method of the classic form.
+    /// </summary>
+    /// <remarks>
+    /// The C# 14 compiler puts ExtensionAttribute on the method it makes of a block's instance
+    /// method alone; the method it makes of an instance property's accessor takes the receiver as
+    /// its first parameter as well, and that of a static member takes none, whose receiver only the
+    /// block's marker method names.
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ExtensionInfo, which a type
+    /// system built with ExtensionMembers gives a class that declares blocks, maps a method of the
+    /// class to the block member it was made of (InfoOfImplementationMember), looked up by the
+    /// method's MemberDefinition. The case: ExtensionBlockTests, through InterfaceShapes'
+    /// GaugeExtensions.
+    /// </remarks>
+    public static ExtensionMemberInfo? BlockMemberOf(IMethod method) =>
+        method.IsStatic && !method.IsExtensionMethod
+        && method.DeclaringTypeDefinition is { IsStatic: true, DeclaringTypeDefinition: null } container
+        && container.ExtensionInfo is { } extensions
+            ? extensions.InfoOfImplementationMember((IMethod)method.MemberDefinition)
+            : null;
+
+    /// <summary>
     /// The type an extension method extends: its first parameter's type, without the reference a
-    /// receiver passed by <c>ref</c>, <c>in</c> or <c>ref readonly</c> is. ILSpy reads
-    /// <c>System.IntPtr</c> and <c>System.UIntPtr</c> in a signature as <c>nint</c> and
-    /// <c>nuint</c>, special types without a definition, which C# takes for the same types, so
-    /// those come back as the types they name.
+    /// receiver passed by <c>ref</c>, <c>in</c> or <c>ref readonly</c> is, and for the method the
+    /// compiler made of a C# 14 extension block's static member, which takes no receiver, the
+    /// block's receiver, with the block's type parameters read as the method's own, which the
+    /// compiler gives the method first. ILSpy reads <c>System.IntPtr</c> and
+    /// <c>System.UIntPtr</c> in a signature as <c>nint</c> and <c>nuint</c>, special types
+    /// without a definition, which C# takes for the same types, so those come back as the types
+    /// they name.
     /// </summary>
     public static IType ExtendedType(IMethod extensionMethod)
     {
-        var type = extensionMethod.Parameters[0].Type;
+        var type = BlockMemberOf(extensionMethod) is { ExtensionMember.IsStatic: true } member
+            ? BlockReceiver(member, extensionMethod)
+            : extensionMethod.Parameters[0].Type;
         while (type is ModifiedType modified)
             type = modified.ElementType;
         if (type is ByReferenceType reference)
@@ -365,6 +403,22 @@ public static class TypeWalker
             TypeKind.NUInt => extensionMethod.Compilation.FindType(KnownTypeCode.UIntPtr),
             _ => type,
         };
+    }
+
+    /// <summary>
+    /// The receiver of the block <paramref name="member"/> belongs to, the parameter of its marker
+    /// method, read for <paramref name="method"/>, the method the compiler made of a static member
+    /// of the block: the block's type parameters, which the grouping class declares, become the
+    /// method's first ones.
+    /// </summary>
+    private static IType BlockReceiver(ExtensionMemberInfo member, IMethod method)
+    {
+        var receiver = member.ExtensionMarkerMethod.Parameters[0].Type;
+        var count = member.ExtensionGroupingTypeParameters.Count;
+        return count == 0 || method.TypeParameters.Count < count
+            ? receiver
+            : receiver.AcceptVisitor(new TypeParameterSubstitution(
+                method.TypeParameters.Take(count).Cast<IType>().ToList(), null));
     }
 
     /// <summary>

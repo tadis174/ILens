@@ -42,9 +42,13 @@ public sealed class FieldAccessScanner
     /// What received the field's address in a method not known to read, or to write, the field:
     /// the methods called on it, those it is passed to by reference, whether a reference to it
     /// outlives the method, and whether the address is used in a way not followed at all.
+    /// <paramref name="Named"/> holds the methods the first two name, as the decompiler's type
+    /// system read them, so that an answer can say where a parameter's keyword is not known
+    /// (<see cref="ParameterPassing.KeywordIsUnknown"/>); empty or null where none was read so.
     /// </summary>
     public sealed record Uncertainty(
-        IReadOnlyList<string> Calls, IReadOnlyList<string> Passes, bool KeepsReference, bool Untraced)
+        IReadOnlyList<string> Calls, IReadOnlyList<string> Passes, bool KeepsReference, bool Untraced,
+        IReadOnlyList<IMethod> Named = null)
     {
         /// <summary>
         /// One uncertainty for a member several methods report under, or null when any of them
@@ -59,7 +63,8 @@ public sealed class FieldAccessScanner
                 all.SelectMany(u => u.Calls).Distinct().ToList(),
                 all.SelectMany(u => u.Passes).Distinct().ToList(),
                 all.Any(u => u.KeepsReference),
-                all.Any(u => u.Untraced));
+                all.Any(u => u.Untraced),
+                all.SelectMany(u => u.Named ?? []).Distinct().ToList());
         }
 
         /// <summary>
@@ -84,6 +89,7 @@ public sealed class FieldAccessScanner
     private readonly MetadataReader _metadata;
     private readonly MetadataModule _module;
     private readonly Func<EntityHandle, bool> _namesTheField;
+    private readonly Func<MethodDefinitionHandle, EntityHandle, IMethod> _declared;
 
     /// <summary>
     /// What a method of the assembly does with the address it receives as one of its arguments.
@@ -92,12 +98,22 @@ public sealed class FieldAccessScanner
     private readonly Dictionary<(MethodDefinitionHandle Method, int Argument), (Verdict Read, Verdict Write)?> _argumentUses = new();
 
     /// <param name="namesTheField">True for a token that names the field in a load or store.</param>
-    public FieldAccessScanner(MetadataFile file, MetadataModule module, Func<EntityHandle, bool> namesTheField)
+    /// <param name="declared">
+    /// The method a call names in the code of a method, as the decompiler's type system reads its
+    /// declaration (<see cref="CallRows.ReadCall"/>), or null where it reads none: the answer names
+    /// a method that receives the address by it, so that a parameter is written with the keyword
+    /// its declaration has, out or in, which ILens's own type system, without the libraries the
+    /// assembly references, cannot read. Without it, the method is named as that type system
+    /// resolves it.
+    /// </param>
+    public FieldAccessScanner(MetadataFile file, MetadataModule module, Func<EntityHandle, bool> namesTheField,
+        Func<MethodDefinitionHandle, EntityHandle, IMethod> declared = null)
     {
         _file = file;
         _metadata = file.Metadata;
         _module = module;
         _namesTheField = namesTheField;
+        _declared = declared;
     }
 
     /// <summary>Every method that reads, or that writes, the field.</summary>
@@ -138,7 +154,11 @@ public sealed class FieldAccessScanner
             var reader = _file.GetMethodBody(method.RelativeVirtualAddress).GetILReader();
             while (reader.RemainingBytes > 0 && !direct)
             {
-                var code = ReadOpCode(ref reader);
+                // An opcode no version of .NET defines is read as one without an operand, as
+                // ILSpy's reader and the other passes over the bodies read it, so that a load or
+                // a store after it counts. Trace's decoder refuses one, since its effect on the
+                // stack is not known, and leaves an address taken in such a body untraced.
+                var code = ReadOpCode(ref reader, undefinedAsNone: true);
                 if (code.OperandType != OperandType.InlineField)
                 {
                     SkipOperand(ref reader, code);
@@ -172,6 +192,7 @@ public sealed class FieldAccessScanner
 
         var calls = new List<string>();
         var passes = new List<string>();
+        var named = new List<IMethod>();
         bool kept = false, untraced = false;
         // In IL order, so a line names what received the address in the order the code does.
         foreach (var use in flow.Uses.OrderBy(use => use.Consumer).ThenBy(use => use.Operand))
@@ -189,11 +210,14 @@ public sealed class FieldAccessScanner
                         case ReceiverKind.Keeps: kept = true; break;
                         default: untraced = true; break;
                     }
+                    if (effect.Receiver.Named is { } receiver)
+                        named.Add(receiver);
                     break;
             }
         }
         return calls.Count + passes.Count > 0 || kept || untraced
-            ? (true, new Uncertainty(calls.Distinct().ToList(), passes.Distinct().ToList(), kept, untraced))
+            ? (true, new Uncertainty(calls.Distinct().ToList(), passes.Distinct().ToList(), kept, untraced,
+                named.Distinct().ToList()))
             : (false, null);
 
         bool IsAddressOfTheField(Instruction instruction) =>
@@ -208,8 +232,11 @@ public sealed class FieldAccessScanner
 
     private enum ReceiverKind { None, Calls, Passes, Keeps, Untraced }
 
-    /// <summary>What received an address whose use is not known: a method's name, or nothing.</summary>
-    private readonly record struct Receiver(ReceiverKind Kind, string Name = null);
+    /// <summary>
+    /// What received an address whose use is not known: a method's name, or nothing, and the
+    /// method the name was written from where the decompiler's type system read it.
+    /// </summary>
+    private readonly record struct Receiver(ReceiverKind Kind, string Name = null, IMethod Named = null);
 
     private readonly record struct Effect(Verdict Read, Verdict Write, Receiver Receiver = default);
 
@@ -219,8 +246,8 @@ public sealed class FieldAccessScanner
     private static readonly Effect Kept = new(Verdict.Unknown, Verdict.Unknown, new Receiver(ReceiverKind.Keeps));
     private static readonly Effect Untraced = new(Verdict.Unknown, Verdict.Unknown, new Receiver(ReceiverKind.Untraced));
 
-    private static Effect Unknown(ReceiverKind kind, string name) =>
-        new(Verdict.Unknown, Verdict.Unknown, new Receiver(kind, name));
+    private static Effect Unknown(ReceiverKind kind, string name, IMethod named) =>
+        new(Verdict.Unknown, Verdict.Unknown, new Receiver(kind, name, named));
 
     /// <summary>
     /// What the instruction that consumes an address does with the value at it, given the
@@ -248,19 +275,20 @@ public sealed class FieldAccessScanner
             case ILOpCode.Ret or ILOpCode.Starg or ILOpCode.Starg_s:
                 return Kept;
             case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
-                return ClassifyCall(instruction, operand, flow.Context);
+                return ClassifyCall(instruction, operand, flow);
             default:
                 return Untraced;
         }
     }
 
     /// <summary>What a call does with an address it receives as <c>this</c> or as an argument.</summary>
-    private Effect ClassifyCall(Instruction instruction, int operand, GenericContext context)
+    private Effect ClassifyCall(Instruction instruction, int operand, Flow flow)
     {
+        var token = MetadataTokens.EntityHandle(instruction.Token);
         IMethod callee;
         try
         {
-            callee = _module.ResolveMethod(MetadataTokens.EntityHandle(instruction.Token), context);
+            callee = _module.ResolveMethod(token, flow.Context);
         }
         catch (Exception e) when (Decoding.Failed(e))
         {
@@ -271,7 +299,7 @@ public sealed class FieldAccessScanner
 
         var takesThis = instruction.OpCode != ILOpCode.Newobj && !callee.IsStatic;
         if (takesThis && operand == 0)
-            return ClassifyReceiver(instruction, callee, context);
+            return ClassifyReceiver(instruction, callee, flow);
 
         var index = operand - (takesThis ? 1 : 0);
         if (index >= callee.Parameters.Count)
@@ -282,12 +310,17 @@ public sealed class FieldAccessScanner
         if (passing.Keyword == ReferenceKind.Out && OwnMethod(callee) is not null)
             return Writes;
 
-        var name = ReferenceFormatter.FormatMethodReference(callee);
+        // The verdict stays with ILens's own type system, which reads in, ref readonly and out
+        // only on the assembly's own methods: another library's in parameter still lets the
+        // method that receives it write the field, as Unsafe.AsRef does. Only the name is the
+        // declaration's.
+        var named = _declared?.Invoke(flow.Method, token);
+        var name = ReferenceFormatter.FormatMethodReference(named ?? callee);
         var body = OwnMethod(callee);
         if (body is null || !RunsItsOwnBody(instruction, callee))
-            return Unknown(ReceiverKind.Passes, name);
+            return Unknown(ReceiverKind.Passes, name, named);
         var (read, write) = ArgumentUse(body.Value, callee.IsStatic ? index : index + 1);
-        return new Effect(read, write, new Receiver(ReceiverKind.Passes, name));
+        return new Effect(read, write, new Receiver(ReceiverKind.Passes, name, named));
     }
 
     /// <summary>
@@ -295,58 +328,67 @@ public sealed class FieldAccessScanner
     /// method of a type that never changes its value reads it, and a method of the assembly's
     /// own struct does what its body does with <c>this</c>.
     /// </summary>
-    private Effect ClassifyReceiver(Instruction instruction, IMethod callee, GenericContext context)
+    private Effect ClassifyReceiver(Instruction instruction, IMethod callee, Flow flow)
     {
         if (callee.IsConstructor)
             return Writes;
 
         IType type;
         IMethod runs;
+        IMethod named;
         if (instruction.Constrained != 0)
         {
             // A constrained call runs the struct's own implementation, or else a boxed copy.
             try
             {
-                type = _module.ResolveType(MetadataTokens.EntityHandle(instruction.Constrained), context);
+                type = _module.ResolveType(MetadataTokens.EntityHandle(instruction.Constrained), flow.Context);
             }
             catch (Exception e) when (Decoding.Failed(e))
             {
                 return Untraced;
             }
-            var name = $"{ReferenceFormatter.FormatTypeName(type)}.{callee.Name}{ReferenceFormatter.FormatTypeArguments(callee)}(" +
-                $"{string.Join(", ", callee.Parameters.Select(ReferenceFormatter.FormatParameterType))})";
-            if (type.Kind == TypeKind.TypeParameter)
-                return Unknown(ReceiverKind.Calls, name);
-            if (NeverChanges(type))
+            if (type.Kind != TypeKind.TypeParameter && NeverChanges(type))
                 return Reads;
+            named = Declared();
+            var written = named ?? callee;
+            var name = $"{ReferenceFormatter.FormatTypeName(type)}.{written.Name}{ReferenceFormatter.FormatTypeArguments(written)}(" +
+                $"{string.Join(", ", written.Parameters.Select(ReferenceFormatter.FormatParameterType))})";
+            if (type.Kind == TypeKind.TypeParameter)
+                return Unknown(ReceiverKind.Calls, name, named);
             if (OwnDefinition(type) is not { } definition)
-                return Unknown(ReceiverKind.Calls, name);
+                return Unknown(ReceiverKind.Calls, name, named);
             if (definition.Kind is TypeKind.Enum or TypeKind.Class or TypeKind.Interface or TypeKind.Delegate)
                 return Reads;
             runs = ImplementationIn(definition, callee);
             if (runs is null)
                 return Reads;
-            return ReceiverEffect(definition, runs, name);
+            return ReceiverEffect(definition, runs, name, named);
         }
 
         type = callee.DeclaringType;
         if (NeverChanges(type))
             return Reads;
-        var reference = ReferenceFormatter.FormatMethodReference(callee);
+        named = Declared();
+        var reference = ReferenceFormatter.FormatMethodReference(named ?? callee);
         if (OwnDefinition(type) is not { Kind: TypeKind.Struct } own)
-            return Unknown(ReceiverKind.Calls, reference);
-        return ReceiverEffect(own, callee, reference);
+            return Unknown(ReceiverKind.Calls, reference, named);
+        return ReceiverEffect(own, callee, reference, named);
+
+        // The name is the declaration's, as in ClassifyCall, so that a parameter of the method
+        // called on the value is written with its keyword. It is read past the checks that
+        // decide without a name.
+        IMethod Declared() => _declared?.Invoke(flow.Method, MetadataTokens.EntityHandle(instruction.Token));
     }
 
     /// <summary>What a method of the assembly's own struct does with the value it is called on.</summary>
-    private Effect ReceiverEffect(ITypeDefinition type, IMethod method, string name)
+    private Effect ReceiverEffect(ITypeDefinition type, IMethod method, string name, IMethod named)
     {
         if (type.IsReadOnly || method.ThisIsRefReadOnly)
             return Reads;
         if (OwnMethod(method) is not { } body)
-            return Unknown(ReceiverKind.Calls, name);
+            return Unknown(ReceiverKind.Calls, name, named);
         var (read, write) = ArgumentUse(body, 0);
-        return new Effect(read, write, new Receiver(ReceiverKind.Calls, name));
+        return new Effect(read, write, new Receiver(ReceiverKind.Calls, name, named));
     }
 
     /// <summary>
@@ -388,7 +430,7 @@ public sealed class FieldAccessScanner
     /// </summary>
     private static bool RunsItsOwnBody(Instruction instruction, IMethod callee) =>
         instruction.OpCode != ILOpCode.Callvirt
-        || !(callee.IsVirtual || Overriding.Of(callee) || callee.IsAbstract)
+        || !Overriding.IsVirtual(callee)
         || Overriding.IsSealed(callee)
         || callee.DeclaringTypeDefinition is { IsSealed: true };
 
@@ -489,6 +531,9 @@ public sealed class FieldAccessScanner
 
         /// <summary>The type parameters of the method and its type, which its tokens may name.</summary>
         public GenericContext Context;
+
+        /// <summary>The method whose code this is.</summary>
+        public MethodDefinitionHandle Method;
     }
 
     /// <summary>The tracked addresses a stack slot or a local may hold, as their instructions' indices.</summary>
@@ -528,7 +573,7 @@ public sealed class FieldAccessScanner
             return null;
         }
         if (!code.Any(isOrigin))
-            return new Flow { Code = code, Uses = [], Context = ContextOf(handle) };
+            return new Flow { Code = code, Uses = [], Context = ContextOf(handle), Method = handle };
 
         var indexOf = new Dictionary<int, int>();
         for (var i = 0; i < code.Count; i++)
@@ -652,7 +697,7 @@ public sealed class FieldAccessScanner
             }
         }
 
-        return failed ? null : new Flow { Code = code, Uses = uses, Context = ContextOf(handle) };
+        return failed ? null : new Flow { Code = code, Uses = uses, Context = ContextOf(handle), Method = handle };
 
         void EnterHandler(ExceptionRegion region, ImmutableHashSet<int>[] state)
         {
@@ -777,11 +822,17 @@ public sealed class FieldAccessScanner
         }
     }
 
-    private static EmitOpCode ReadOpCode(ref BlobReader reader)
+    /// <summary>
+    /// The opcode at the reader. One no version of .NET defines throws, or with
+    /// <paramref name="undefinedAsNone"/> reads as <c>nop</c>, an opcode without an operand.
+    /// </summary>
+    private static EmitOpCode ReadOpCode(ref BlobReader reader, bool undefinedAsNone = false)
     {
         var first = reader.ReadByte();
         var code = first == 0xFE ? TwoByteOpCodes[reader.ReadByte()] : OneByteOpCodes[first];
-        return code.Size == 0 ? throw new BadImageFormatException("Unknown opcode.") : code;
+        if (code.Size != 0)
+            return code;
+        return undefinedAsNone ? EmitOpCodes.Nop : throw new BadImageFormatException("Unknown opcode.");
     }
 
     private static void SkipOperand(ref BlobReader reader, EmitOpCode code)

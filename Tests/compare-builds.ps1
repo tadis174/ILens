@@ -28,11 +28,16 @@
 #                      interface's name for an explicit implementation, with its
 #                      number of parameters, and with its parameter types where an
 #                      assembly lists another accessor of the type with that name
-#                      and number, as those of two indexers of one name can. A
-#                      property, event or field is asked once by the name
-#                      list_members writes, an indexer by its name, Item unless
-#                      IndexerName gives another; where several indexers share
-#                      it, the answer is an error that names their accessors. A
+#                      and number, as those of two indexers of one name can; the
+#                      accessor of a C# 14 extension block's property by the name
+#                      of the method the compiler made of it, which list_members
+#                      gives in brackets, with the block's receiver as its first
+#                      parameter where the property is not static. A property,
+#                      event or field is asked once by the name list_members
+#                      writes, an indexer by its name, Item unless IndexerName
+#                      gives another; where several indexers share it, the answer
+#                      is an error that names their accessors, as it is for an
+#                      extension block's property, which names its methods. A
 #                      run that would give the tool an argument it does not take,
 #                      or not give it one it requires, stops before asking
 #                      anything. Where the tool takes a limit and none is given,
@@ -41,7 +46,11 @@
 #                      a member, since it refuses one there. Types, methods and
 #                      the other members are listed by the new build, through
 #                      find_types, find_methods and list_members, with
-#                      accessibility all and without what the compiler generated;
+#                      accessibility all and without what the compiler generated,
+#                      and before them the global type <Module>, where list_members
+#                      lists a member of it: C++/CLI keeps its functions and
+#                      variables outside its classes there, and some assemblies a
+#                      compiler's static constructor or module initializers;
 #                      a pair's are those either of its assemblies lists.
 #                      find_methods lists no accessor, so -Over Methods asks none.
 #                      Below -Over Assemblies, every assembly's types are listed
@@ -92,7 +101,8 @@
 #                      directories pass; a run whose command line would pass it
 #                      stops before asking anything. A directory a link or
 #                      junction below an -AllowRoot leads to stays an allow-root.
-#   -Step <n>          With -Over at any level but Assemblies, every nth type only.
+#   -Step <n>          With -Over at any level but Assemblies, every nth type only,
+#                      and the global type where it is listed.
 #   -Chunks <n>        The servers side by side for each build, and for the
 #                      listing. Default 2. A server asks its calls one assembly or
 #                      pair after another. One with many calls is shared out over
@@ -103,7 +113,12 @@
 #                      Where the calls, the answers and the report go. Default: a
 #                      new folder under Build/compare.
 #   -TimeoutSeconds <n>
-#                      Gives up when one answer takes longer. Default 900.
+#                      Gives up when one answer takes longer. Default 900; 0 waits
+#                      as long as each answer takes. A run that asks search_code
+#                      starts its servers with the largest --max-search-seconds
+#                      they take, so that a search over a whole assembly runs to
+#                      its end in one call, where a server would answer "Not
+#                      finished" after 45 s, and only this limit ends it.
 #
 # Rules: the script given as -Expect returns its classes in the order they are
 # tried, each a hashtable with Name and one of two forms of rule.
@@ -149,14 +164,23 @@
 # asked, gets a line saying so in place of the counts, and one in the report; it
 # does not change the exit code. One with an assembly whose types the new build
 # cannot list, such as a file without metadata, gets a line saying so and the
-# answer in the report, and the run asks the others and ends with exit 2. The lines
+# answer in the report, and the run asks the others and ends with exit 2. A server
+# that stops answering, by a crash or by a call past -TimeoutSeconds, ends its own
+# share alone: the calls it did not answer count as missing, the report gives the
+# first of them as "STOPPED:" with what ask-server.ps1 reported for each build whose
+# server stopped there, or the line of a type or assembly not listed says it, the
+# server's log stays in <label>-<build>-<n>-failure.txt in the output directory, and
+# the run ends with exit 2. The lines
 # come once every call is answered. The report, report.txt in the output directory,
 # names the builds, and -Expect's file with the time it was last written where one
 # is given, and holds each differing answer, in the order of the calls of each assembly or pair
 # or of the calls file: the call, the first line of both answers, the lines
 # below it that one build gave more often than the other, each as often as it is
 # over, and a line "~ shared lines in another order" where the lines below it that
-# both answers hold equally often stand in another order.
+# both answers hold equally often stand in another order. What the run writes to its
+# output from the point its output directory is made, and its exit code last, go to
+# output.txt there as well, recheck-output.txt for a re-check, so that
+# Tests/compare-runs.ps1 can hold two runs alike.
 #
 # With -Expect, each line gives how many of the answers that differ fit no class,
 # and the lines after them give each class's answers, its Count where it has one,
@@ -174,16 +198,23 @@
 #       -Tool compare -Over Methods
 #
 # Exit codes: 0 = no answer differs, 1 = at least one answer differs, 2 = anything
-# else: usage, build, a server that failed, an assembly whose types or a type whose
+# else: usage, build, a server that stopped, an assembly whose types or a type whose
 # methods or members could not be listed or read, or an answer that is missing.
 # With -Expect, 0 = every answer that differs fits a class and every prediction
-# and Count holds, 1 = not.
+# and Count holds, 1 = not. An unknown option, a value without an option or a
+# value of the wrong kind ends the run with 2 as well; an option given without
+# its value fails PowerShell's binding before the script runs, which ends it with
+# PowerShell's message and exit 1.
 #
 # Output cut short, by Select-Object -First or by Bash's head after pwsh, changes
 # only what is shown: every assembly or call is still compared, the report
 # written, and the exit code is that of the whole run.
 
-[CmdletBinding()]
+# PowerShell's binding fails before the script's first statement, and pwsh -File then
+# ends with 1, which a caller would read as "an answer differs". So no parameter binds
+# by position, an argument no parameter takes lands in $Unbound, and the whole numbers
+# and -Over are checked below, where the run can end with 2.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Old,
     [string]$New,
@@ -192,14 +223,15 @@ param(
     [string[]]$AllowRoot,
     [string]$Tool,
     $Arguments,
-    [ValidateSet('Assemblies', 'Types', 'Methods', 'Accessors', 'Properties', 'Events', 'Fields')][string]$Over,
+    [string]$Over,
     [string]$CallsFile,
     [string]$Recheck,
     [string]$Expect,
-    [int]$Step = 1,
-    [int]$Chunks = 2,
+    $Step = 1,
+    $Chunks = 2,
     [string]$OutputDirectory,
-    [int]$TimeoutSeconds = 900
+    $TimeoutSeconds = 900,
+    [Parameter(ValueFromRemainingArguments)][object[]]$Unbound
 )
 
 $ErrorActionPreference = 'Stop'
@@ -222,8 +254,18 @@ $PSNativeCommandUseErrorActionPreference = $false
 trap {
     if ($_.Exception -is [System.Management.Automation.PipelineStoppedException] -and -not $PSCmdlet.Stopping) { continue }
     Write-Host "[SETUP] $($_.Exception.Message)"
+    # Once the output directory is made, the run's record there gets the line as well.
+    if ($null -ne $outputLines) {
+        $outputLines.Add("[SETUP] $($_.Exception.Message)")
+        Exit-Run 2
+    }
     exit 2
 }
+# What the run writes to its output once its output directory is made, which Exit-Run
+# writes there; $null before.
+$outputLines = $null
+# The servers whose script ended with exit 2, which the line that ends a failed run counts.
+$stoppedServers = 0
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $ask = Join-Path $PSScriptRoot 'ask-server.ps1'
@@ -239,6 +281,26 @@ $levels = @{
     Fields     = @{ Listed = 'fields'; Kinds = @('field') }
 }
 
+# Whether it was given, since a lone value such as '' or 0 tests as false.
+if ($PSBoundParameters.ContainsKey('Unbound')) {
+    Write-Host "[SETUP] No option takes $(@($Unbound | ForEach-Object { "'$_'" }) -join ', ')."
+    exit 2
+}
+# Whole numbers only: [int] in the param block rounded 1.5 to 2 and read 0.4 as 0, which
+# -TimeoutSeconds takes as no limit.
+foreach ($name in 'Step', 'Chunks', 'TimeoutSeconds') {
+    $value = Get-Variable $name -ValueOnly
+    $number = 0
+    if (-not [int]::TryParse([string]$value, [System.Globalization.NumberStyles]::Integer, [cultureinfo]::InvariantCulture, [ref]$number)) {
+        Write-Host "[SETUP] -$name takes a whole number, not $value."
+        exit 2
+    }
+    Set-Variable $name $number
+}
+if ($Over -and $Over -notin 'Assemblies', 'Types', 'Methods', 'Accessors', 'Properties', 'Events', 'Fields') {
+    Write-Host "[SETUP] -Over takes Assemblies, Types, Methods, Accessors, Properties, Events or Fields, not $Over."
+    exit 2
+}
 if (@($Tool, $CallsFile, $Recheck | Where-Object { $_ }).Count -ne 1) {
     Write-Host "[SETUP] Give exactly one of -Tool, -CallsFile and -Recheck."
     exit 2
@@ -476,10 +538,18 @@ function Split-Answers([string[]]$lines) {
     return $answers
 }
 
+# What the run says of a listing call that got no answer: what stopped its server, for the
+# first call a stopped server did not answer, which Get-Answers marks.
+function Get-NoAnswer($answer) {
+    if ($answer.Stopped) { return "no answer, its server stopped: $($answer.Stopped)" }
+    return 'no answer'
+}
+
 # The result lines of a list answer: everything under the header but the lines
-# that close a list.
+# that close a list, the truncation line and those that say what it leaves out.
 function Get-ListLines($answer) {
-    @($answer.Lines | Select-Object -Skip 1 | Where-Object { $_ -and $_ -notlike 'Not shown:*' -and $_ -notlike '... (*' })
+    @($answer.Lines | Select-Object -Skip 1 | Where-Object {
+        $_ -and $_ -notlike 'Not shown:*' -and $_ -notlike 'Not checked:*' -and $_ -notlike '... (*' })
 }
 
 # The parameters of each tool, read once from the tool list of the new build: a line
@@ -582,10 +652,19 @@ function Split-Outside([string]$text, [string]$separator) {
 
 # A member's line as list_members writes it, an obsolete one's after "[Obsolete] ",
 # split into the member's name as the line writes it, the types of an indexer's
-# parameters, the member's type, and the roles of a property's accessors, get, set or
-# init; Roles is null for a line that ends in no accessors.
+# parameters, the member's type, the roles of a property's accessors, get, set or
+# init, whether it is static, and the names of the methods the compiler made of a C# 14
+# extension block's member, which the line gives in brackets after the declaration where
+# they are not the member's own, as in "public int Doubled { get; }  [get_Doubled]".
+# Roles is null for a line that ends in no accessors, and Methods is empty where the line
+# names none.
 function Split-Declaration([string]$line) {
     $declaration = $line -replace '^\[Obsolete\] ', ''
+    $methods = @()
+    if ($declaration -match '^(?<head>.+)  \[(?<methods>[^\[\]]+)\]$') {
+        $declaration = $Matches.head
+        $methods = @($Matches.methods -split ', ')
+    }
     $roles = $null
     # A property's line ends with its accessors, each with its accessibility where that
     # differs from the property's, as in { get; private set; }; an accessibility ILSpy
@@ -615,7 +694,28 @@ function Split-Declaration([string]$line) {
         }
         $name = $name.Substring(0, $open[0])
     }
-    return [pscustomobject]@{ Name = $name; IndexTypes = $indexTypes; Type = $words[-2]; Roles = $roles }
+    # The words before the type and the name are the modifiers.
+    $modifiers = if ($words.Count -gt 2) { $words[0..($words.Count - 3)] } else { @() }
+    return [pscustomobject]@{
+        Name = $name; IndexTypes = $indexTypes; Type = $words[-2]; Roles = $roles
+        Static = $modifiers -ccontains 'static'; Methods = $methods
+    }
+}
+
+# The type of an extension block's receiver, with its modifiers and without its name, from
+# the line that opens the block in a list_members answer, as
+# "2 members of extension<T>(List<T> readings) where T : new():"; a block that declares
+# static members alone may give its receiver no name.
+function Get-Receiver([string]$line) {
+    $rest = $line.Substring($line.IndexOf(' of extension', [System.StringComparison]::Ordinal) + ' of extension'.Length)
+    $open = @(Get-OutsidePlaces $rest '(')
+    if ($open.Count -eq 0) { return $null }
+    $inner = $rest.Substring($open[0] + 1)
+    $close = @(Get-OutsidePlaces $inner ')')
+    if ($close.Count -eq 0) { return $null }
+    $words = @(Split-Outside $inner.Substring(0, $close[0]) ' ' | Where-Object { $_ })
+    if ($words.Count -lt 2) { return $words -join ' ' }
+    return $words[0..($words.Count - 2)] -join ' '
 }
 
 # The methods of a find_methods answer, each with the target that asks about it, the
@@ -644,13 +744,19 @@ function Get-ListedMethods([string]$type, $answer) {
 # each accessor of each property and event, by its IL name and its number of
 # parameters, with its parameter types as its detail, and a property line whose
 # accessors this script cannot read goes to $unread; at the other levels each member
-# by the name the line writes.
+# by the name the line writes. The accessors of a C# 14 extension block's property are
+# the methods the compiler made of them, by the names its line gives them, and take the
+# block's receiver before their other parameters where the property is not static.
 function Get-ListedMembers([string]$type, $answer, [System.Collections.Generic.List[string]]$unread) {
     $section = ''
+    # The receiver's type of the extension block whose members follow.
+    $receiver = $null
     foreach ($line in $answer.Lines | Select-Object -Skip 1) {
-        # A section opens with its count and kind, as "2 properties:", and indents its
-        # members by two spaces.
-        if ($line -match '^\d+ (\w+):$') { $section = $Matches[1]; continue }
+        # A section opens with its count and kind, as "2 properties:", or with its count and
+        # an extension block's line, as "2 members of extension(Gauge gauge):", and indents
+        # its members by two spaces.
+        if ($line -match '^\d+ (\w+):$') { $section = $Matches[1]; $receiver = $null; continue }
+        if ($line -match '^\d+ members? of extension[<(]') { $section = 'block'; $receiver = Get-Receiver $line; continue }
         if (-not $line.StartsWith('  ')) { continue }
         $member = Split-Declaration $line.Substring(2)
         if ($Over -ne 'Accessors') {
@@ -673,6 +779,22 @@ function Get-ListedMembers([string]$type, $answer, [System.Collections.Generic.L
             $unread.Add($line.Substring(2))
             continue
         }
+        elseif ($member.Methods.Count) {
+            # A block's property names a method for each of its accessors, in their order. One
+            # whose methods or receiver this script cannot pair with its accessors is read as
+            # a line it cannot read.
+            if ($section -ne 'block' -or $member.Methods.Count -ne $member.Roles.Count -or (-not $member.Static -and -not $receiver)) {
+                $unread.Add($line.Substring(2))
+                continue
+            }
+            # Each wrapped in @() around the if, which gives an empty list where the if gives
+            # nothing, where a variable assigned from the if would hold $null.
+            $first = @(if (-not $member.Static) { $receiver })
+            for ($r = 0; $r -lt $member.Roles.Count; $r++) {
+                $value = @(if ($member.Roles[$r] -ne 'get') { $member.Type })
+                $accessors.Add(@{ IL = $member.Methods[$r]; Types = $first + @($member.IndexTypes) + $value })
+            }
+        }
         else {
             foreach ($role in $member.Roles) {
                 if ($role -eq 'get') { $accessors.Add(@{ Role = 'get'; Types = @($member.IndexTypes) }) }
@@ -680,7 +802,7 @@ function Get-ListedMembers([string]$type, $answer, [System.Collections.Generic.L
             }
         }
         foreach ($accessor in $accessors) {
-            $il = $qualifier + $accessor.Role + '_' + $own
+            $il = if ($accessor.IL) { $accessor.IL } else { $qualifier + $accessor.Role + '_' + $own }
             $count = $accessor.Types.Count
             [pscustomobject]@{
                 Target = @{ type_name = $type; member_name = $il; parameter_count = $count }
@@ -701,10 +823,22 @@ function Get-TemplateCalls([object[]]$subjects, [string[]]$allowRoots, [bool]$ad
     $assemblies = [System.Collections.Generic.List[string]]::new()
     $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($path in $subjects.Paths) { if ($known.Add($path)) { $assemblies.Add($path) } }
-    $typeCalls = @(foreach ($path in $assemblies) { ConvertTo-OrderedCall 'find_types' @{ assembly = $path; accessibility = 'all'; limit = $uncut } })
+    # find_types leaves out the global type <Module> as generated, though C++/CLI keeps
+    # the functions and variables its code writes there. list_members of it lists those,
+    # or all its members where it holds only what a compiler adds, such as a module
+    # initializer's static constructor. So each assembly is asked both, and the global
+    # type is listed where that count is above 0.
+    $typeCalls = @(foreach ($path in $assemblies) {
+            ConvertTo-OrderedCall 'find_types' @{ assembly = $path; accessibility = 'all'; limit = $uncut }
+            ConvertTo-OrderedCall 'list_members' @{ assembly = $path; type_name = '<Module>'; accessibility = 'all'; limit = 0 }
+        })
     $answers = Get-Answers $typeCalls $allowRoots 'types'
     $typeLists = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
-    for ($a = 0; $a -lt $assemblies.Count; $a++) { $typeLists[$assemblies[$a]] = $answers[$a] }
+    $moduleCounts = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
+    for ($a = 0; $a -lt $assemblies.Count; $a++) {
+        $typeLists[$assemblies[$a]] = $answers[2 * $a]
+        $moduleCounts[$assemblies[$a]] = $answers[2 * $a + 1]
+    }
 
     $templates = @(
         foreach ($subject in $subjects) {
@@ -715,10 +849,12 @@ function Get-TemplateCalls([object[]]$subjects, [string[]]$allowRoots, [bool]$ad
             # metadata, with its answer. Its assembly or pair is not asked about, which the
             # run has to say.
             $unlisted = $null
+            # The assemblies, by their place in the paths, whose global type list_members lists a member of.
+            $withModule = [System.Collections.Generic.List[int]]::new()
             for ($k = 0; $k -lt $paths.Count; $k++) {
                 $listed = $typeLists[$paths[$k]]
                 if ($listed.Lines.Count -eq 0 -or $listed.Lines[0] -like 'Error:*') {
-                    $unlisted = [pscustomobject]@{ Path = $paths[$k]; Answer = $(if ($listed.Lines.Count) { $listed.Lines[0] } else { 'no answer' }) }
+                    $unlisted = [pscustomobject]@{ Path = $paths[$k]; Answer = $(if ($listed.Lines.Count) { $listed.Lines[0] } else { Get-NoAnswer $listed }) }
                     $listedBy.Clear()
                     break
                 }
@@ -727,6 +863,16 @@ function Get-TemplateCalls([object[]]$subjects, [string[]]$allowRoots, [bool]$ad
                 if ($listed.Lines[0] -notmatch $header) {
                     throw "The type list of $($paths[$k]) does not match its header: $($listed.Lines[0]) against $($names.Count) names."
                 }
+                # An error, as for an assembly whose first type bears another name, or a missing
+                # answer adds nothing and leaves the types asked; an answer of another form ends
+                # the run, as a type list that does not match its header does.
+                $module = $moduleCounts[$paths[$k]]
+                if ($module.Lines.Count -and $module.Lines[0] -notlike 'Error:*') {
+                    if ($module.Lines[0] -notmatch '^(No members|(?<n>\d+) members?) of ') {
+                        throw "The member list of <Module> in $($paths[$k]) does not begin with its count: $($module.Lines[0])"
+                    }
+                    if ([int]$Matches['n'] -gt 0) { $withModule.Add($k) }
+                }
                 foreach ($name in $names) {
                     if (-not $listedBy.ContainsKey($name)) { $listedBy[$name] = [System.Collections.Generic.List[int]]::new() }
                     # A name an assembly lists twice is listed once, so that its methods are too.
@@ -734,12 +880,19 @@ function Get-TemplateCalls([object[]]$subjects, [string[]]$allowRoots, [bool]$ad
                 }
             }
             # Sorted as find_types sorts, so that for one assembly -Step picks every nth type
-            # of its list.
+            # of its list. The global type, which find_types leaves out, comes first and apart
+            # from that pick, so that the pick stays the same.
             $all = [string[]]@($listedBy.Keys)
             [System.Array]::Sort($all, [System.StringComparer]::Ordinal)
+            $types = @(for ($i = 0; $i -lt $all.Count; $i += $Step) { $all[$i] })
+            if (-not $unlisted -and $withModule.Count -and -not $listedBy.ContainsKey('<Module>')) {
+                $listedBy['<Module>'] = $withModule
+                $all = @('<Module>') + $all
+                $types = @('<Module>') + $types
+            }
             [pscustomobject]@{
                 Subject = $subject; ListedBy = $listedBy; Unlisted = $unlisted; All = $all
-                Types = @(for ($i = 0; $i -lt $all.Count; $i += $Step) { $all[$i] })
+                Types = $types
                 Targets = [System.Collections.Generic.List[hashtable]]::new()
                 # The types whose methods or members the new build could not list, each with
                 # its answer. Those are not asked about, which the run has to say.
@@ -788,7 +941,7 @@ function Get-TemplateCalls([object[]]$subjects, [string[]]$allowRoots, [bool]$ad
                     $answer = $answers[$listPlaces["$($paths[$k])|$type"]]
                     $side = if ($paths.Count -gt 1) { ' in ' + ('A', 'B')[$k] }
                     if ($answer.Lines.Count -eq 0 -or $answer.Lines[0] -like 'Error:*') {
-                        $template.NotListed.Add("$type$side | $(if ($answer.Lines.Count) { $answer.Lines[0] } else { 'no answer' })")
+                        $template.NotListed.Add("$type$side | $(if ($answer.Lines.Count) { $answer.Lines[0] } else { Get-NoAnswer $answer })")
                         continue
                     }
                     $unread = [System.Collections.Generic.List[string]]::new()
@@ -1053,10 +1206,15 @@ function Add-Place($call, [int]$place) {
 
 # Asks the builds of the tags the calls, each through a server for each share side by
 # side, and returns the shares. The calls and answers of each server stay in the output
-# directory under the label.
+# directory under the label. A server that stops answering, by a crash or by a call past
+# -TimeoutSeconds, ends its own share alone: ask-server.ps1 then ends with exit 2 and
+# writes to its host output what stopped the server, and the server's log, which go to
+# <label>-<tag>-<n>-failure.txt, apart from the answers, and the calls the server did not
+# answer count as missing.
 function Invoke-Shares([object[]]$calls, [string[]]$allowRoots, [string]$label, [string[]]$tags) {
     $shares = Split-Calls $calls
     $jobs = @()
+    $failurePaths = @()
     # Ctrl+C stops this script but reaches neither the jobs nor their servers, each job
     # running in a console of its own. In a session that stays open after the stop, a job
     # left running asks its whole share and writes its answers into the run's folder; a
@@ -1067,6 +1225,12 @@ function Invoke-Shares([object[]]$calls, [string[]]$allowRoots, [string]$label, 
     # name of this call's own, so that it also ends one whose start the stop cut short
     # before $jobs held it, and no job it did not start.
     $name = "compare-builds-$label-$([guid]::NewGuid().ToString('N'))"
+    # search_code stops decompiling after --max-search-seconds, 45 by default, and answers
+    # "Not finished" with how far it got, which two builds would be compared on. With the
+    # largest value the server takes, a search over a whole assembly runs to its end, and
+    # only -TimeoutSeconds ends it. A build before ILens 11 refuses the option, so it is
+    # given only where a call needs it.
+    $serverArguments = @(if (@($calls | Where-Object { $_['name'] -eq 'search_code' }).Count) { '--max-search-seconds', [string][int]::MaxValue })
     try {
         for ($i = 0; $i -lt $shares.Count; $i++) {
             # A server with no calls is not started.
@@ -1075,23 +1239,57 @@ function Invoke-Shares([object[]]$calls, [string[]]$allowRoots, [string]$label, 
             ConvertTo-Json @(foreach ($place in $shares[$i]) { Add-Place $calls[$place] $place }) -Depth 20 | Set-Content $callsPath -Encoding utf8
             foreach ($tag in $tags) {
                 $answersPath = Join-Path $OutputDirectory "$label-$tag-$i.txt"
-                # A call may name its assembly by a path relative to the current directory.
-                $jobs += Start-Job -Name $name -WorkingDirectory $PWD.ProviderPath -ArgumentList $ask, $builds[$tag], $allowRoots, $callsPath, $TimeoutSeconds, $answersPath -ScriptBlock {
-                    param($ask, $exe, $allowRoots, $callsPath, $timeout, $answersPath)
-                    & $ask -ILensExe $exe -AllowRoot $allowRoots -CallsFile $callsPath -TimeoutSeconds $timeout *> $answersPath
+                $failurePath = Join-Path $OutputDirectory "$label-$tag-$i-failure.txt"
+                # A call may name its assembly by a path relative to the current directory. The
+                # host output, stream 6, goes to its own file, the other streams with the
+                # answers, so that the job gives its script's exit code alone.
+                $jobs += Start-Job -Name $name -WorkingDirectory $PWD.ProviderPath -ArgumentList $ask, $builds[$tag], $allowRoots, $callsPath, $TimeoutSeconds, $answersPath, $failurePath, $serverArguments -ScriptBlock {
+                    param($ask, $exe, $allowRoots, $callsPath, $timeout, $answersPath, $failurePath, $serverArguments)
+                    & $ask -ILensExe $exe -AllowRoot $allowRoots -CallsFile $callsPath -TimeoutSeconds $timeout -ServerArgument $serverArguments 2>&1 3>&1 4>&1 5>&1 > $answersPath 6> $failurePath
                     $LASTEXITCODE
                 }
+                $failurePaths += $failurePath
             }
         }
-        $exitCodes = @($jobs | Wait-Job | Receive-Job)
+        $jobs | Wait-Job | Out-Null
+        $exitCodes = [object[]]::new($jobs.Count)
+        for ($k = 0; $k -lt $jobs.Count; $k++) { $exitCodes[$k] = @(Receive-Job $jobs[$k])[-1] }
     }
     finally {
         $own = @(Get-Job | Where-Object { $_.Name -eq $name })
         $own | Stop-Job
         $own | Remove-Job -Force
     }
-    if ($exitCodes -contains 2) { throw "A server failed while asking about $label; see the answer files in $OutputDirectory." }
+    # ask-server.ps1, given -ILensExe, writes to its host output only where it ends with
+    # exit 2, so the file of a server that did not stop is empty and is deleted.
+    for ($k = 0; $k -lt $jobs.Count; $k++) {
+        if ($exitCodes[$k] -ne 2) {
+            if (Test-Path -LiteralPath $failurePaths[$k]) { Remove-Item -LiteralPath $failurePaths[$k] }
+            continue
+        }
+        $script:stoppedServers++
+        if (-not (Test-Path -LiteralPath $failurePaths[$k]) -or (Get-Item -LiteralPath $failurePaths[$k]).Length -eq 0) {
+            Set-Content -LiteralPath $failurePaths[$k] -Value '[FAIL] ask-server.ps1 ended with exit code 2 and wrote nothing.' -Encoding utf8
+        }
+    }
     return , $shares
+}
+
+# What stopped a build's server for a share, as its script reported it, from the line its
+# failure file opens the report with, [FAIL] or [SETUP]; $null where the server did not stop.
+function Read-Failure([string]$label, [string]$tag, [int]$i) {
+    $path = Join-Path $OutputDirectory "$label-$tag-$i-failure.txt"
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $lines = @([System.IO.File]::ReadAllLines($path) | Where-Object { $_ })
+    $reported = @($lines | Where-Object { $_ -match '^\[(FAIL|SETUP)\] ' })
+    if ($reported.Count) { return $reported[0] -replace '^\[(FAIL|SETUP)\] ', '' }
+    if ($lines.Count) { return $lines[0] }
+    return 'its script ended with exit code 2 and wrote nothing.'
+}
+
+# A call as ask-server.ps1 names it in the line above its answer, without the time.
+function Format-Call($call) {
+    return "$($call['name']) $(ConvertTo-Json -InputObject ($call['arguments'] ?? @{}) -Depth 20 -Compress)"
 }
 
 # The answers of one build's server for a share, in the order of its calls.
@@ -1100,7 +1298,8 @@ function Read-Share([string]$label, [string]$tag, [int]$i) {
 }
 
 # Asks the new build the calls and returns its answers in the order of the calls, with
-# none where a server's answers run out.
+# none where a server's answers run out. The first call a stopped server did not answer
+# gets an answer without lines that says what stopped it.
 function Get-Answers([object[]]$calls, [string[]]$allowRoots, [string]$label) {
     $shares = Invoke-Shares $calls $allowRoots $label 'new'
     $answers = [object[]]::new($calls.Count)
@@ -1108,6 +1307,13 @@ function Get-Answers([object[]]$calls, [string[]]$allowRoots, [string]$label) {
         if ($shares[$i].Count -eq 0) { continue }
         $read = Read-Share $label 'new' $i
         for ($j = 0; $j -lt $shares[$i].Count -and $j -lt $read.Count; $j++) { $answers[$shares[$i][$j]] = $read[$j] }
+        $stopped = Read-Failure $label 'new' $i
+        if ($stopped -and $read.Count -lt $shares[$i].Count) {
+            $answers[$shares[$i][$read.Count]] = [pscustomobject]@{
+                Call = Format-Call $calls[$shares[$i][$read.Count]]; Milliseconds = 0
+                Lines = [System.Collections.Generic.List[string]]::new(); Stopped = $stopped
+            }
+        }
     }
     return , $answers
 }
@@ -1150,7 +1356,8 @@ function Read-Run {
 # its outcome: Alike, ErrorOnBoth for answers alike that are an error, Differs with the
 # class it fits where -Expect is given, or Missing; the time of each build's answer; the
 # classes that predict the call; and the lines the report gives it, which a call that
-# answers alike gets where a class predicts it. The answers are read one share at a time,
+# answers alike gets where a class predicts it, and the first call a build's stopped server
+# did not answer gets with what stopped it. The answers are read one share at a time,
 # both builds' together, so that a run holds those of one share of its calls rather than
 # all of them.
 function Compare-Calls([object[]]$calls, [object[]]$shares, [string]$label, [object[]]$predicted) {
@@ -1159,10 +1366,20 @@ function Compare-Calls([object[]]$calls, [object[]]$shares, [string]$label, [obj
         if ($shares[$i].Count -eq 0) { continue }
         $old = Read-Share $label 'old' $i
         $new = Read-Share $label 'new' $i
+        # What stopped each build's server for the share, and how many calls it answered.
+        $stops = @{ old = Read-Failure $label 'old' $i; new = Read-Failure $label 'new' $i }
+        $answered = @{ old = $old.Count; new = $new.Count }
         for ($j = 0; $j -lt $shares[$i].Count; $j++) {
             $place = $shares[$i][$j]
             if ($j -ge $old.Count -or $j -ge $new.Count -or $old[$j].Call -cne $new[$j].Call) {
-                $outcomes[$place] = [pscustomobject]@{ Kind = 'Missing'; OldMs = 0; NewMs = 0; Class = $null; Predicted = $null; Report = $null }
+                $entry = $null
+                $stoppedHere = @('old', 'new' | Where-Object { $stops[$_] -and $answered[$_] -eq $j })
+                if ($stoppedHere.Count) {
+                    $entry = [System.Collections.Generic.List[string]]::new()
+                    $entry.Add("STOPPED: $(Format-Call $calls[$place])")
+                    foreach ($tag in $stoppedHere) { $entry.Add("    ${tag}: $($stops[$tag])") }
+                }
+                $outcomes[$place] = [pscustomobject]@{ Kind = 'Missing'; OldMs = 0; NewMs = 0; Class = $null; Predicted = $null; Report = $entry }
                 continue
             }
             $x = $old[$j].Lines; $y = $new[$j].Lines
@@ -1203,13 +1420,17 @@ function Compare-Calls([object[]]$calls, [object[]]$shares, [string]$label, [obj
 }
 
 # The counts of a summary line over the outcomes of $count calls from $first on. Adds
-# the entries of the differing answers, and of the predicted calls that answered alike,
-# to the report.
+# the entries of the differing answers, of the predicted calls that answered alike and of
+# the calls where a server stopped to the report.
 function Measure-Outcomes([object[]]$outcomes, [int]$first, [int]$count, [System.Collections.Generic.List[string]]$report) {
     $counts = @{ Asked = $count; Alike = 0; ErrorsOnBoth = 0; Differ = 0; Unexpected = 0; Missing = 0; OldMs = 0; NewMs = 0 }
     for ($j = $first; $j -lt $first + $count; $j++) {
         $outcome = $outcomes[$j]
-        if ($outcome.Kind -eq 'Missing') { $counts.Missing++; continue }
+        if ($outcome.Kind -eq 'Missing') {
+            $counts.Missing++
+            if ($null -ne $outcome.Report) { $report.AddRange($outcome.Report) }
+            continue
+        }
         $counts.OldMs += $outcome.OldMs; $counts.NewMs += $outcome.NewMs
         if ($null -ne $outcome.Report) { $report.AddRange($outcome.Report) }
         if ($outcome.Kind -eq 'Differs') {
@@ -1309,6 +1530,21 @@ if ($Tool -and $Over -eq 'Assemblies') { $calls = @(foreach ($subject in $subjec
 $predicted = $null
 if ($Expect -and ($CallsFile -or $Over -eq 'Assemblies')) { $predicted = Get-Predictions $calls }
 
+# Ends the run with the code, after writing what it wrote to its output since its output
+# directory was made, and the code, to output.txt there, or recheck-output.txt for a
+# re-check, so that the directory holds the run's whole result, also where its output was
+# cut short.
+function Exit-Run([int]$code) {
+    $outputLines.Add("exit: $code")
+    $record = Join-Path $OutputDirectory $(if ($Recheck) { 'recheck-output.txt' } else { 'output.txt' })
+    try { $outputLines | Set-Content -LiteralPath $record -Encoding utf8 }
+    catch {
+        Write-Host "[SETUP] The run's output could not be written to ${record}: $($_.Exception.Message)"
+        exit 2
+    }
+    exit $code
+}
+
 # Made once the checks above have passed, so that a run they end leaves no folder. A
 # re-check reads and writes in the run's.
 if ($Recheck) { $OutputDirectory = $Recheck }
@@ -1316,7 +1552,17 @@ elseif (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $repoRoot 'Build' 'compare' (Get-Date -Format 'yyyyMMdd-HHmmss')
 }
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
-$OutputDirectory = (Resolve-Path $OutputDirectory).Path
+# Without a separator at its end, however it was given, so that the lines that name it read
+# alike from run to run.
+$OutputDirectory = [System.IO.Path]::TrimEndingDirectorySeparator((Resolve-Path $OutputDirectory).Path)
+$outputLines = [System.Collections.Generic.List[string]]::new()
+# A run's failure files say which of its servers stopped, and a re-check counts them, so a
+# run in a directory used before first removes those an earlier run left there.
+if (-not $Recheck) {
+    Get-ChildItem -LiteralPath $OutputDirectory -File -Filter '*-failure.txt' |
+        Where-Object { $_.Name -match '^(calls|types|methods|members)-(old|new)-\d+-failure\.txt$' } |
+        Remove-Item
+}
 
 $report = [System.Collections.Generic.List[string]]::new()
 if ($Recheck) { $report.Add("recheck: $OutputDirectory") }
@@ -1339,8 +1585,12 @@ if ($Recheck) {
     $notListed += $unlisted.Count
     $counts = Measure-Outcomes $outcomes 0 $outcomes.Count $report
     $differ += $counts.Differ; $missing += $counts.Missing
+    # A server the run saw stop left its failure file, which the re-check reads as well.
+    $stoppedServers = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Filter '*-failure.txt').Count
     $unlistedPart = if ($unlisted.Count) { ", not listed in the run: $($unlisted.Count)" }
-    "$OutputDirectory : $(Format-Counts $counts '')$unlistedPart. Time old $($counts.OldMs) ms, new $($counts.NewMs) ms."
+    $line = "$OutputDirectory : $(Format-Counts $counts '')$unlistedPart. Time old $($counts.OldMs) ms, new $($counts.NewMs) ms."
+    $outputLines.Add($line)
+    $line
 }
 elseif ($CallsFile -or $Over -eq 'Assemblies') {
     $callRoots = $roots
@@ -1353,7 +1603,9 @@ elseif ($CallsFile -or $Over -eq 'Assemblies') {
     $outcomes = Compare-Calls $calls $shares 'calls' $predicted
     $counts = Measure-Outcomes $outcomes 0 $outcomes.Count $report
     $differ += $counts.Differ; $missing += $counts.Missing
-    "$source : $(Format-Counts $counts ''). Time old $($counts.OldMs) ms, new $($counts.NewMs) ms."
+    $line = "$source : $(Format-Counts $counts ''). Time old $($counts.OldMs) ms, new $($counts.NewMs) ms."
+    $outputLines.Add($line)
+    $line
 }
 else {
     $templates = @(Get-TemplateCalls $subjects $runRoots $addLimit)
@@ -1399,6 +1651,7 @@ else {
             $summary = "$fileName : $(Format-Counts $counts " over $($template.Of)")$notListedPart. " +
                 "Time old $($counts.OldMs) ms, new $($counts.NewMs) ms."
         }
+        $outputLines.Add($summary)
         $summary
     }
 }
@@ -1425,6 +1678,7 @@ if ($Expect) {
             "Not as expected: $($parts -join ', ')."
         }
     )
+    $outputLines.AddRange([string[]]$verdict)
     foreach ($line in $verdict) {
         # Goes on with this loop after a cut, as the comment on the trap at the top says.
         trap [System.Management.Automation.PipelineStoppedException] {
@@ -1437,21 +1691,25 @@ if ($Expect) {
 
 $reportPath = Join-Path $OutputDirectory $(if ($Recheck) { 'recheck-report.txt' } else { 'report.txt' })
 $report | Set-Content $reportPath -Encoding utf8
+$outputLines.Add("Report: $reportPath")
 "Report: $reportPath"
 
-if ($missing -gt 0 -or $notListed -gt 0 -or $unlistedSubjects -gt 0) {
+if ($missing -gt 0 -or $notListed -gt 0 -or $unlistedSubjects -gt 0 -or $stoppedServers -gt 0) {
     $what = "Answers missing: $missing."
     if ($unlistedSubjects) { $what += " $(if ($Pairs) { 'Pairs with an assembly' } else { 'Assemblies' }) whose types were not listed: $unlistedSubjects." }
     if ($notListed) {
         $part = if ($Recheck) { " Assemblies or types the run could not list: $notListed." } else { " Types whose $($levels[$Over].Listed) were not listed: $notListed." }
         $what += $part
     }
-    Write-Host "[FAIL] $what See the report and the answer files in $OutputDirectory."
-    exit 2
+    if ($stoppedServers) { $what += " Servers that stopped: $stoppedServers, each named in the report." }
+    $line = "[FAIL] $what See the report and the answer files in $OutputDirectory."
+    $outputLines.Add($line)
+    Write-Host $line
+    Exit-Run 2
 }
 if ($Expect) {
-    if ($asExpected) { exit 0 }
-    exit 1
+    if ($asExpected) { Exit-Run 0 }
+    Exit-Run 1
 }
-if ($differ -gt 0) { exit 1 }
-exit 0
+if ($differ -gt 0) { Exit-Run 1 }
+Exit-Run 0

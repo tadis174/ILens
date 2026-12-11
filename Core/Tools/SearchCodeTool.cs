@@ -16,11 +16,17 @@ public static class SearchCodeTool
     // The longest the backtracking engine may work on one line before the search gives up.
     private static readonly TimeSpan LineTimeout = TimeSpan.FromSeconds(1);
 
+    // A keyword the decompiler writes before an argument passed by reference, which follows an
+    // opening bracket or a comma. foreach's in and a type parameter's in or out stand elsewhere,
+    // and a matching line with them alone would make the answer end with a line on calls no line
+    // shows; a parameter list's ref or out still passes and only costs the reading of the calls.
+    private static readonly Regex ByReferenceArgument = new(@"[(\[,]\s*(ref|out|in)\s", RegexOptions.CultureInvariant);
+
     [McpServerTool(Name = "search_code", ReadOnly = true),
      Description("Search the decompiled C# for lines that match a regular expression: in one type (type_name), one " +
         "namespace, or the whole assembly when neither is given. Lists each member holding a match, sorted, and " +
         "beneath it the matching lines as decompile prints them. Signatures, attributes and field initializers are " +
-        "searched as well as bodies, and a lambda's lines belong to the member it is written in. The first search " +
+        "searched as well as bodies, and a lambda's lines belong where decompile writes them. The first search " +
         "decompiles what it covers and keeps it, about a minute for a large assembly: a call that runs out of time " +
         "says how far it came, and repeating it continues from there.")]
     public static string SearchCode(
@@ -33,13 +39,10 @@ public static class SearchCodeTool
         [Description(ParameterDescriptions.IncludeCompilerGenerated)] bool include_compiler_generated = false,
         [Description(ParameterDescriptions.Limit)] int limit = ListOutput.DefaultLimit)
     {
-        // IsNullOrEmpty rather than null, so an LLM passing "" for "omit" names no scope.
         bool byType = !string.IsNullOrEmpty(type_name), byNamespace = !string.IsNullOrEmpty(@namespace);
         if (byType && byNamespace)
             throw new ArgumentException(
                 $"{nameof(type_name)} and {nameof(@namespace)} are two scopes; give one of them.");
-        if (string.IsNullOrEmpty(regex))
-            throw new ArgumentException($"{nameof(regex)} is empty.");
         var matches = Matcher(regex);
 
         // The call's time runs from here, so that loading the assembly counts toward it.
@@ -91,6 +94,9 @@ public static class SearchCodeTool
                 "Repeat the call to continue; what is done is kept.";
 
         var hits = new List<(string Owner, string Line)>();
+        // The types whose matching lines pass an argument by reference: a line that passes none
+        // shows no keyword ILens could have failed to read, so only these types' calls are read.
+        var byReference = new HashSet<TypeDefinitionHandle>();
         foreach (var packed in texts)
         {
             var text = CodeTextPass.Read(packed);
@@ -101,13 +107,24 @@ public static class SearchCodeTool
                 {
                     var line = text.Lines[number - 1].Trim();
                     if (line.Length > 0 && Matches(matches, line, range.Owner))
+                    {
                         hits.Add((range.Owner, line));
+                        if (ByReferenceArgument.IsMatch(line))
+                            byReference.Add(range.Type);
+                    }
                 }
             }
         }
         var metadata = ((MetadataModule)host.TypeSystem.MainModule).MetadataFile.Metadata;
+        // A nested type the decompiler writes inside its type, such as a lambda's class, holds
+        // code of that type's lines.
+        var keywords = byReference.Count == 0 ? null
+            : host.NotCheckedKeywordsInCode(byReference.SelectMany(type => Scope.WithNested(metadata, type))
+                .SelectMany(type => metadata.GetTypeDefinition(type).GetMethods()));
+        var notChecked = new[] { host.NotCheckedBrokenBodies(scope.Methods(metadata), shownApartAsIs: true), keywords }
+            .Where(line => line is not null).ToList();
         return Format(hits, failed, limit, $"matching {regex}{scope.Label}",
-            host.NotCheckedBrokenBodies(scope.Methods(metadata), shownApartAsIs: true));
+            notChecked.Count == 0 ? null : string.Join("\n", notChecked));
     }
 
     /// <summary>
@@ -235,7 +252,7 @@ public static class SearchCodeTool
             return types.SelectMany(type => metadata.GetTypeDefinition(type).GetMethods());
         }
 
-        private static IEnumerable<TypeDefinitionHandle> WithNested(MetadataReader metadata, TypeDefinitionHandle type) =>
+        public static IEnumerable<TypeDefinitionHandle> WithNested(MetadataReader metadata, TypeDefinitionHandle type) =>
             metadata.GetTypeDefinition(type).GetNestedTypes().SelectMany(nested => WithNested(metadata, nested)).Prepend(type);
 
         /// <summary>

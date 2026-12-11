@@ -26,7 +26,8 @@
 #
 # Exit codes: 0 = success (for -Verify: installed binary matches the working tree)
 #             1 = installed binary does not match the working tree
-#             2 = setup problem (build failed, no winget install, nothing to restore)
+#             2 = setup problem (build failed, no winget install, nothing to restore,
+#                 or the installed binary still in use after the stop)
 
 param(
     [switch]$Verify,
@@ -85,9 +86,48 @@ function Stop-RunningILens([switch]$BuildOutputOnly) {
         # query, where a stop by its id would fail.
         $processes = @($running | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
         $processes | Stop-Process -Force
-        # Stop-Process returns before the processes have exited, and their files
-        # are free only then.
+        # Stop-Process returns before the processes have exited, and the files they
+        # hold open are free only then. The executable they ran stays locked a moment
+        # longer, which Copy-OverInstalled waits out where the install and -Restore
+        # overwrite the installed binary.
         $processes | Wait-Process -Timeout 10
+    }
+}
+
+# Replaces the installed binary right after Stop-RunningILens. Windows frees the
+# executable of a stopped program only a moment after Wait-Process returns: on a
+# stand-in copy of ILens, measured on 2026-12-11, a copy made at once failed with
+# the file in use in 9 of 10 tries, and the file opened for writing 6 to 147 ms
+# after the wait, over 32 tries, with no process named as its holder. So a copy
+# that fails with the file in use, Windows' error 32, is retried for up to 10 s,
+# and any other failure ends the script at once. A wait this function reports at
+# more than a second, or a failure at the limit with no ILens running, would show
+# that the limit or the cause above is wrong.
+function Copy-OverInstalled([string]$source, [string]$destination) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $failures = 0
+    while ($true) {
+        $waited = $watch.ElapsedMilliseconds
+        try {
+            Copy-Item $source $destination -Force
+            break
+        } catch [System.IO.IOException] {
+            if (($_.Exception.HResult -band 0xFFFF) -ne 32) { throw }
+            $failures++
+            if ($watch.ElapsedMilliseconds -ge 10000) {
+                Write-Host "[SETUP] Could not replace $destination, still in use $($watch.ElapsedMilliseconds) ms after the stop: $($_.Exception.Message)"
+                $running = @(Get-CimInstance Win32_Process -Filter "Name='ILens.exe'")
+                if ($running.Count -eq 0) { Write-Host "        No ILens process is running." }
+                foreach ($process in $running) {
+                    Write-Host "        Running: process $($process.ProcessId), $($process.CommandLine)"
+                }
+                exit 2
+            }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    if ($failures -gt 0) {
+        Write-Host "Waited $waited ms for the stopped ILens processes to release $destination."
     }
 }
 
@@ -137,7 +177,7 @@ if ($Restore) {
 
     Stop-RunningILens
 
-    Copy-Item $backupExe $installed[0].FullName -Force
+    Copy-OverInstalled $backupExe $installed[0].FullName
     Remove-Item $backupExe -Force
     Write-Host "[OK] Restored the published binary: $(& $installed[0].FullName --version)"
     exit 0
@@ -210,7 +250,7 @@ if (-not (Test-Path $backupExe)) {
 }
 
 Stop-RunningILens
-Copy-Item $built $target -Force
+Copy-OverInstalled $built $target
 Write-Host "[OK] Field-test build installed over the winget binary."
 Write-Host "     $target"
 Write-Host "     now reports: $(& $target --version)"

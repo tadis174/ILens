@@ -462,7 +462,9 @@ public sealed class DecompilerAssemblyTests : IClassFixture<ILensServerFixture>
     {
         var arguments = new Dictionary<string, object?>
         {
-            ["assembly"] = @"C:\Windows\System32\kernel32.dll",
+            // A file at the top of the file system, outside every allowed root on every system.
+            // The guard refuses it before it asks whether the file exists.
+            ["assembly"] = Path.Combine(Path.GetPathRoot(AppContext.BaseDirectory)!, "ILens-not-allowed", "Outside.dll"),
             ["namespace"] = "System",
         };
         CallToolResult result = await _server.Client.CallToolAsync("find_types", arguments);

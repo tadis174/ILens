@@ -132,4 +132,17 @@ namespace FieldAccess
         private static void Bump(ref int number) { number++; }
         private static void Ignore(ref int number) { }
     }
+
+    /// <summary>
+    /// An event whose subscriber list <see cref="Mute"/> passes by reference to a method of another
+    /// assembly, which may read and may write it, and <see cref="Sound"/> reads.
+    /// </summary>
+    public class Alarm
+    {
+        public event EventHandler Sounded;
+
+        public void Mute() { Interlocked.Exchange(ref Sounded, null); }
+
+        public void Sound() { Sounded?.Invoke(this, EventArgs.Empty); }
+    }
 }

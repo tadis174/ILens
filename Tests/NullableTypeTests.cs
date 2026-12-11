@@ -6,12 +6,14 @@ namespace Tests;
 /// End-to-end tests for C#'s '?' after a type. A type pattern reads it as C# does: after a value
 /// type it is that type's Nullable&lt;T&gt;, so int? fits only the nullable type; after any other
 /// type it is the nullable annotation, which is passed over, so string? fits what string fits;
-/// and after a type parameter it fits the nullable form, and held exactly the type parameter
-/// itself only where the code marks it T?. Every answer writes a nullable value type as C# does,
+/// and after a type parameter it fits the nullable form, and only held loosely the type parameter
+/// itself, which ILens writes without its annotation. Every answer writes a nullable value type as C# does,
 /// int? for Nullable&lt;int&gt;, and a nullable type before a member's name keeps its own name,
 /// System.Nullable&lt;int&gt;. The fixture is the namespace CallShapes.Nullables in
-/// Tests/Fixtures/CallShapes/Nullables.cs; string? and an annotated T? are read on the runtime's
-/// System.Private.CoreLib, whose code carries nullable annotations.
+/// Tests/Fixtures/CallShapes/Nullables.cs, which compiles as C# 7.3, without annotations; string?
+/// and an annotated T? are read on the runtime's System.Private.CoreLib and on
+/// ModernUser.Nullables.Marker in Tests/Fixtures/ModernUser/Nullables.cs, whose code carries
+/// nullable annotations.
 /// </summary>
 public sealed class NullableTypeTests : IClassFixture<ILensServerFixture>
 {
@@ -107,7 +109,7 @@ public sealed class NullableTypeTests : IClassFixture<ILensServerFixture>
         { "op_Explicit", null, "int?", $"// {Nullables}.Meter.op_Explicit(Meter) → int?" },
         { "op_Explicit", null, "int", $"// {Nullables}.Meter.op_Explicit(Meter) → int" },
         // A class's type parameter beside a struct's nullable form: T? fits the class's type
-        // parameter only loosely, since the code does not mark it T?, so it means the nullable form.
+        // parameter only loosely, since ILens writes no type parameter with T?, so it means the nullable form.
         { "Keep", "T?", null, $"// {Nullables}.Meter.Keep<T>(T?) → void" },
         { "Keep", "T", null, $"// {Nullables}.Meter.Keep<T>(T) → void" },
         // A struct's type parameter is a value type, which T? never fits.
@@ -116,6 +118,28 @@ public sealed class NullableTypeTests : IClassFixture<ILensServerFixture>
         // After a reference type '?' is the annotation, which is passed over.
         { "Label", "string?", null, $"// {Nullables}.Meter.Label(string) → void" },
     };
+
+    // A class's type parameter the code marks T?, in ModernUser, whose code carries nullable
+    // annotations, beside a struct's nullable form: T? as find_methods
+    // writes the second means it alone, and T the first; a lone annotated one is reached by T? loosely.
+    [Theory]
+    [InlineData("Mark", "T?", "// ModernUser.Nullables.Marker.Mark<T>(T?) → void", "where T : struct")]
+    [InlineData("Mark", "T", "// ModernUser.Nullables.Marker.Mark<T>(T) → void", "where T : class")]
+    [InlineData("Note", "T?", "// ModernUser.Nullables.Marker.Note<T>(T) → void", "where T : class")]
+    public async Task Decompile_AQuestionMarkAfterAnAnnotatedTypeParameter_MeansTheNullableForm(
+        string memberName, string parameterType, string header, string constraint)
+    {
+        string text = await CallToolText("decompile", new()
+        {
+            ["assembly"] = Path.Combine(AppContext.BaseDirectory, "ModernUser.dll"),
+            ["type_name"] = "ModernUser.Nullables.Marker",
+            ["member_name"] = memberName,
+            ["parameter_types"] = new[] { parameterType },
+        });
+
+        Assert.Equal(header, text.Split('\n')[0]);
+        Assert.Contains(constraint, text);
+    }
 
     [Theory]
     [MemberData(nameof(Reads))]

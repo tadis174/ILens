@@ -152,7 +152,7 @@ public static class CodeTextPass
         Parallel.ForEach(
             Partitioner.Create(types.ToArray(), loadBalance: true),
             options,
-            () => new CSharpDecompiler(typeSystem, settings) { CancellationToken = limit.Token },
+            () => DecompilerSteps.AddTo(new CSharpDecompiler(typeSystem, settings) { CancellationToken = limit.Token }),
             (type, loop, decompiler) =>
             {
                 if (limit.Token.IsCancellationRequested)

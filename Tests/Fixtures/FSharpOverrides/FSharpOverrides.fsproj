@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-only fixture, in F#: a class's abstract members with a default and without one, which the
+    F# compiler writes without the new-slot flag that the C# compiler sets on a member that
+    introduces its slot, their overrides in a class and in an object expression, an abstract
+    property with a getter and a setter that an object expression overrides, overrides of
+    members System.Object and System.Exception introduce in another assembly, an interface a
+    class implements, and calls through each. Not consumed by Tests' source code; only its
+    compiled output is inspected by the ILens server during the e2e suite.
+
+    Optimized and built for .NET Standard 2.0, as FSharpCode is, so that it compiles against the
+    FSharp.Core that lands beside it from FSharpCode's output. No AssemblyInfo is generated.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Optimize>true</Optimize>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Overrides.fs" />
+  </ItemGroup>
+
+</Project>

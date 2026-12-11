@@ -80,6 +80,37 @@ public sealed class CallRows
         return named;
     }
 
+    /// <summary>
+    /// The method an answer names for the call that <paramref name="token"/> names in the code of
+    /// <paramref name="caller"/>, a method of the assembly of <paramref name="module"/>, the
+    /// decompiler's type system: as that type system resolves it, with the caller's type
+    /// parameters, and read through <see cref="Read(MetadataModule, IMethod, MemberReferenceHandle)"/>
+    /// where the token names a member reference row. Null where the token names no method the type
+    /// system can build (<see cref="Decoding"/>).
+    /// </summary>
+    public IMethod ReadCall(MetadataModule module, MethodDefinitionHandle caller, EntityHandle token)
+    {
+        var definition = module.GetDefinition(caller);
+        var context = new GenericContext(definition.DeclaringTypeDefinition?.TypeParameters, definition.TypeParameters);
+        if (Decoding.OrNull(() => module.ResolveMethod(token, context)) is not { } method)
+            return null;
+        return RowOf(module.MetadataFile.Metadata, token) is { } row ? Read(module, method, row) : method;
+    }
+
+    /// <summary>
+    /// The member reference row a call names, itself or as the method of a method specification,
+    /// or null where it names a method definition.
+    /// </summary>
+    public static MemberReferenceHandle? RowOf(MetadataReader metadata, EntityHandle token) =>
+        token.Kind switch
+        {
+            HandleKind.MemberReference => (MemberReferenceHandle)token,
+            HandleKind.MethodSpecification
+                when metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method is
+                    { Kind: HandleKind.MemberReference } method => (MemberReferenceHandle)method,
+            _ => null,
+        };
+
     /// <summary>The rows <paramref name="method"/> was read from, or null where none were recorded.</summary>
     public IReadOnlyList<MemberReferenceHandle> Of(IMethod method) =>
         _rows.TryGetValue(method, out var rows) ? rows : null;

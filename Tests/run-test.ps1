@@ -37,7 +37,8 @@ if (-not $ILensExe) {
         Write-Host "[SETUP] Core build failed."
         exit 2
     }
-    $found = Get-ChildItem (Join-Path $repoRoot 'Build' 'bin' 'Core' 'Release') -Recurse -Filter 'ILens.exe' -ErrorAction SilentlyContinue
+    $executable = if ($IsWindows) { 'ILens.exe' } else { 'ILens' }
+    $found = Get-ChildItem (Join-Path $repoRoot 'Build' 'bin' 'Core' 'Release') -Recurse -Filter $executable -File -ErrorAction SilentlyContinue
     $ILensExe = $found | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 

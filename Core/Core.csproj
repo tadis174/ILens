@@ -5,7 +5,7 @@
     <AssemblyName>ILens</AssemblyName>
     <RootNamespace>ILens</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>15</Version>
+    <Version>16</Version>
     <!-- .NET appends the git commit SHA to AssemblyInformationalVersion by default,
          which makes the binary differ on every commit even when no source changed.
          Two things make that worthless here. The runtime strips the suffix before
@@ -29,7 +29,11 @@
     <_RepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</_RepoRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- The release ships the Windows build; elsewhere the SDK's own system, by its portable
+         identifier, which a distribution's own SDK has besides one of its own, so that the
+         end-to-end tests run the build on Linux and macOS as well. -->
+    <RuntimeIdentifier Condition="$([MSBuild]::IsOSPlatform('Windows'))">win-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="!$([MSBuild]::IsOSPlatform('Windows'))">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -39,15 +43,18 @@
   <ItemGroup>
     <PackageReference Include="ICSharpCode.ILSpyX" Version="11.2.0.10050" />
     <PackageReference Include="ICSharpCode.Decompiler" Version="11.2.0.10050" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
-    <PackageReference Include="ModelContextProtocol" Version="1.4.1">
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16">
       <Hold>
-        2.3.0's server takes a server/discover it answers late as the session's protocol and then
-        refuses the initialize a client sends once its 5-second probe has given up, so a client of
-        SDK 2.x fails to connect to an ILens that starts slowly (csharp-sdk#1954). The fix,
-        csharp-sdk#1956, came after 2.3.0: take 2.x from the first release that holds it.
+        Kept on the 10.0 line, which is serviced with the .NET 10 runtime ILens bundles. For
+        net10.0, 11.x puts System.Diagnostics.DiagnosticSource, System.IO.Pipelines,
+        System.Text.Encodings.Web and System.Text.Json 11.x into the self-contained build in place
+        of the runtime's own copies, and the MCP SDK's JSON goes through them (11.0.1, measured in
+        a build of Core's package references on 2026-12-11). Take a newer line once it puts no
+        library of the runtime's shared framework into the build, as once Core targets the .NET
+        of that line.
       </Hold>
     </PackageReference>
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
   </ItemGroup>
   <!--
     Release flow: triggered by `dotnet publish -c Release`. Outer call:

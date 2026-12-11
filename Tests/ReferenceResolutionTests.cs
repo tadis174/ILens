@@ -110,7 +110,7 @@ public sealed class ReferenceResolutionTests
         }
     }
 
-    [Fact]
+    [WindowsFact("a file's access rules, set through Windows' access control lists")]
     [SupportedOSPlatform("windows")]
     public async Task AReferenceTheServerMayNotRead_StaysUnresolved()
     {

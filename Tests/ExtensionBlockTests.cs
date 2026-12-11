@@ -12,15 +12,21 @@ namespace Tests;
 /// lines read alike are one group. search_code writes the block as decompile writes the class, and
 /// a line of a member belongs to the method the compiler made of it: an accessor's to its
 /// accessor's method, a property's other lines to its getter's, and the block's own lines to the
-/// class. The error for a property's name names the methods of its accessors. The fixture is
-/// InterfaceShapes' GaugeExtensions, with a block for Gauge holding a member of each shape, a
-/// block with a type parameter, and a second block for Gauge with an attribute on its receiver.
-/// Each test fails on a build whose search_code writes the compiler's methods and whose
-/// list_members lists them.
+/// class. The error for a property's name names the methods of its accessors. decompile and
+/// search_code write a block's conditions with its own type parameters, as list_members does. The
+/// fixtures are three classes of InterfaceShapes. GaugeExtensions has a block for Gauge holding a
+/// member of each shape, a block with a type parameter, and a second block for Gauge with an
+/// attribute on its receiver. ReadingExtensions has static members of blocks for a List&lt;T&gt;,
+/// any struct, Gauge[] and any ReadOnlySpan&lt;T&gt;. OrderExtensions has blocks whose conditions
+/// name their type parameters. A block's property accessors and static members are found through
+/// the type the block extends as extension methods are, but a static member not through an array.
+/// Each listing and search_code test fails on a build whose search_code writes the compiler's
+/// methods and whose list_members lists them.
 /// </summary>
 public sealed class ExtensionBlockTests : IClassFixture<ILensServerFixture>
 {
     private const string Blocks = "InterfaceShapes.Language.GaugeExtensions";
+    private const string Orders = "InterfaceShapes.Language.OrderExtensions";
 
     private readonly ILensServerFixture _server;
     private readonly string _interfaceShapesPath;
@@ -160,6 +166,37 @@ public sealed class ExtensionBlockTests : IClassFixture<ILensServerFixture>
             (await SearchCode(pattern)).Split('\n'));
     }
 
+    // A type parameter a block's condition names is written with the block's own name, where the
+    // decompiler writes the compiler's grouping class's, $T0: also where two blocks of one shape
+    // share that class under names of their own, and where a condition names the block's other
+    // type parameter, and its own inside another type.
+    [Fact]
+    public async Task DecompileAndSearchCode_WriteABlocksConditionsWithItsOwnTypeParameters()
+    {
+        string[] blocks =
+        [
+            "extension<T>(List<T> items) where T : IComparable<T>",
+            "extension<U>(List<U> ranks) where U : IComparable<U>",
+            "extension<TKey, TValue>(Dictionary<TKey, TValue> map) where TValue : IEquatable<TKey>, IComparable<List<TValue>>",
+        ];
+        string decompiled = await CallToolText("decompile", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = Orders,
+        });
+        string searched = await CallToolText("search_code", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = Orders,
+            ["regex"] = "^extension",
+        });
+
+        Assert.Equal(blocks.Select(block => "\t" + block),
+            decompiled.Split('\n').Where(line => line.StartsWith("\textension", StringComparison.Ordinal)));
+        Assert.Equal([$"3 lines matching ^extension in {Orders}:", Orders, .. blocks.Select(block => "  " + block)],
+            searched.Split('\n'));
+    }
+
     // Every answer names a block's property by the methods of its accessors, which the error for
     // its own name names; the name in the bracket of list_members passes on.
     [Fact]
@@ -194,6 +231,93 @@ public sealed class ExtensionBlockTests : IClassFixture<ILensServerFixture>
             $"method; Doubled is a property of an extension block: {Blocks}.get_Doubled(Gauge).",
             analyzed);
         Assert.Equal($"// {Blocks}.set_Offset(Gauge, int) → void", setter.Split('\n')[0]);
+    }
+
+    // The compiler puts ExtensionAttribute only on the method it makes of a block's instance
+    // method, so a property's accessors and a static member are found through the type the block
+    // extends by the block's receiver, as extension methods are.
+    [Fact]
+    public async Task ExtensionMethods_ListsABlocksPropertyAccessorsAndStaticMembers()
+    {
+        Assert.Equal(
+            "7 extension methods for InterfaceShapes.Language.Gauge:\n" +
+            $"{Blocks}.Calibrate(Gauge)\n" +
+            $"{Blocks}.Empty()\n" +
+            $"{Blocks}.IsZero(Gauge)\n" +
+            $"{Blocks}.Reset(Gauge)\n" +
+            $"{Blocks}.get_Doubled(Gauge)\n" +
+            $"{Blocks}.get_Offset(Gauge)\n" +
+            $"{Blocks}.set_Offset(Gauge, int)",
+            await CallToolText("analyze", new()
+            {
+                ["assembly"] = _interfaceShapesPath,
+                ["type_name"] = "InterfaceShapes.Language.Gauge",
+                ["kind"] = "extension_methods",
+            }));
+    }
+
+    [Theory]
+    [InlineData("InterfaceShapes.Language.Gauge", "get_Doubled",
+        $"// {Blocks}.get_Doubled(Gauge) → int [extension method on InterfaceShapes.Language.Gauge]")]
+    [InlineData("InterfaceShapes.Language.Gauge", "Empty",
+        $"// {Blocks}.Empty() → Gauge [extension method on InterfaceShapes.Language.Gauge]")]
+    [InlineData("InterfaceShapes.Language.Meter", "Least",
+        "// InterfaceShapes.Language.ReadingExtensions.Least<T>() → T [extension method on T where T : struct]")]
+    [InlineData("System.Collections.Generic.List<>", "Fresh",
+        "// InterfaceShapes.Language.ReadingExtensions.Fresh<T>() → List<T> [extension method on System.Collections.Generic.List<T>]")]
+    public async Task Decompile_ThroughTheExtendedType_FindsABlocksAccessorOrStaticMember(
+        string typeName, string memberName, string header)
+    {
+        string text = await CallToolText("decompile", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = typeName,
+            ["member_name"] = memberName,
+        });
+
+        Assert.Equal(header, text.Split('\n')[0]);
+    }
+
+    // Least is for a struct, which Gauge is not; the name of a block's property asked through the
+    // type it extends names the methods of its accessors.
+    [Theory]
+    [InlineData("Least", "Error: ArgumentException: Member 'Least' not found on InterfaceShapes.Language.Gauge, " +
+        "its base types, or as an extension method.")]
+    [InlineData("Offset", "Error: ArgumentException: Member 'Offset' not found on InterfaceShapes.Language.Gauge, " +
+        "its base types, or as an extension method; Offset is a property of an extension block for it: " +
+        $"{Blocks}.get_Offset(Gauge), {Blocks}.set_Offset(Gauge, int).")]
+    public async Task Decompile_ThroughTheExtendedType_NamesWhatABlockHolds(string memberName, string expected)
+    {
+        Assert.Equal(expected, await CallToolError("decompile", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = "InterfaceShapes.Language.Gauge",
+            ["member_name"] = memberName,
+        }));
+    }
+
+    // C# writes no array type before a member's name, so a block's static member for an array or
+    // for a span an array converts to is neither listed nor found through the array.
+    [Fact]
+    public async Task ThroughAnArray_ABlocksStaticMemberIsNeitherListedNorFound()
+    {
+        string listed = await CallToolText("analyze", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = "InterfaceShapes.Language.Gauge[]",
+            ["kind"] = "extension_methods",
+        });
+        string blank = await CallToolError("decompile", new()
+        {
+            ["assembly"] = _interfaceShapesPath,
+            ["type_name"] = "InterfaceShapes.Language.Gauge[]",
+            ["member_name"] = "Blank",
+        });
+
+        Assert.DoesNotContain("Blank", listed);
+        Assert.DoesNotContain("Width", listed);
+        Assert.StartsWith("Error: ArgumentException: ", blank);
+        Assert.DoesNotContain("ReadingExtensions", blank);
     }
 
     private Task<string> ListMembers(Dictionary<string, object?> arguments)

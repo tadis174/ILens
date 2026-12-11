@@ -71,4 +71,56 @@ namespace InterfaceShapes.Language
             public bool IsZero() => gauge.Level == 0;
         }
     }
+
+    // Static members of blocks whose receiver names a type parameter. The method the compiler makes
+    // of a static member takes no receiver and takes the block's type parameter as its own first
+    // one: Fresh<T>() for any List<T>, and Least<T>() for any struct, which Meter is and Gauge is
+    // not. Blank() for Gauge[] and Width<T>() for any ReadOnlySpan<T> are static members C# cannot
+    // call through an array, since it writes no array type before a member's name.
+    public static class ReadingExtensions
+    {
+        extension<T>(List<T> readings)
+        {
+            public static List<T> Fresh() => new List<T>();
+        }
+
+        extension<T>(T reading) where T : struct
+        {
+            public static T Least() => default;
+        }
+
+        extension(Gauge[] gauges)
+        {
+            public static Gauge[] Blank() => new Gauge[0];
+        }
+
+        extension<T>(ReadOnlySpan<T> span)
+        {
+            public static int Width() => 0;
+        }
+    }
+
+    // Blocks whose conditions name their type parameters. The compiler keeps the blocks of one
+    // shape in one grouping class, whose type parameters it names $T0 and on, and gives each block
+    // a class of its own nested there, whose type parameters carry the block's names: the blocks
+    // of Smallest and Largest share a grouping class under names of their own. The block of Pairs
+    // has two type parameters, and a condition on the second names the first, and itself inside
+    // another type.
+    public static class OrderExtensions
+    {
+        extension<T>(List<T> items) where T : IComparable<T>
+        {
+            public T Smallest() => items[0];
+        }
+
+        extension<U>(List<U> ranks) where U : IComparable<U>
+        {
+            public U Largest() => ranks[ranks.Count - 1];
+        }
+
+        extension<TKey, TValue>(Dictionary<TKey, TValue> map) where TValue : IEquatable<TKey>, IComparable<List<TValue>>
+        {
+            public int Pairs() => map.Count;
+        }
+    }
 }

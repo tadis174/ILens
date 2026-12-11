@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Reflection.Metadata;
 using System.Text;
 using ICSharpCode.Decompiler.TypeSystem;
 
@@ -74,8 +76,11 @@ public static class SignatureFormatter
     /// <c>int width = 5</c> (<see cref="ConstantFormatter.DefaultOf"/>).
     /// </summary>
     private static string FormatParameter(IParameter p, bool full, bool defaults) =>
-        $"{(ParameterPassing.IsParams(p) ? "params " : "")}{ReferenceFormatter.FormatParameterType(p, full)} " +
-        ReferenceFormatter.FormatIdentifier(p.Name) +
+        $"{(ParameterPassing.IsParams(p) ? "params " : "")}{ReferenceFormatter.FormatParameterType(p, full)}" +
+        // A parameter without a name, as a compiler-generated method, an F# library or a C++/CLI
+        // function can have, is its type alone. The decompiler makes up P_0 for one, a name no
+        // other tool takes, so the line does not write it.
+        (string.IsNullOrEmpty(p.Name) ? "" : " " + ReferenceFormatter.FormatIdentifier(p.Name)) +
         (defaults && TakesDefault(p) ? " = " + ConstantFormatter.DefaultOf(p, full) : "");
 
     /// <summary>
@@ -177,9 +182,10 @@ public static class SignatureFormatter
     /// <remarks>
     /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: a condition on a block's
     /// type parameter that names a type parameter names the one of the compiler's grouping class,
-    /// which the decompiled class writes as <c>$T0</c>, so the conditions are read through the
-    /// block's own type parameters. The case: ListMembers_ListsABlocksMembersUnderTheBlock in
-    /// ExtensionBlockTests, <c>where T : IComparable&lt;T&gt;</c>.
+    /// which ILSpy writes as <c>$T0</c>, so the conditions are read through the block's own type
+    /// parameters, as <see cref="ExtensionBlockConditions"/> writes them in the decompiled class.
+    /// The case: ListMembers_ListsABlocksMembersUnderTheBlock in ExtensionBlockTests,
+    /// <c>where T : IComparable&lt;T&gt;</c>.
     /// </remarks>
     public static string FormatExtensionBlock(IMethod marker, IReadOnlyList<ITypeParameter> typeParameters)
     {
@@ -250,7 +256,8 @@ public static class SignatureFormatter
         if (method.IsConstructor)
         {
             var typeName = method.DeclaringTypeDefinition?.Name ?? method.Name;
-            return method.IsStatic ? $"static {typeName}()" : $"{acc} {typeName}({parameters})";
+            var external = Extern(method);
+            return method.IsStatic ? $"static{external} {typeName}()" : $"{acc}{external} {typeName}({parameters})";
         }
 
         var modifiers = FormatMemberModifiers(method);
@@ -341,20 +348,76 @@ public static class SignatureFormatter
 
     /// <summary>
     /// The modifiers C# writes before a member's type; an interface's member takes those of
-    /// <see cref="FormatInterfaceMemberModifiers"/>. An override is asked about before abstract,
-    /// since C# writes <c>abstract override</c> for an abstract member that overrides:
-    /// <c>abstract</c> alone, below a member of the same signature, declares a new member that
-    /// hides that one.
+    /// <see cref="FormatInterfaceMemberModifiers"/>, any other those of
+    /// <see cref="FormatClassMemberModifiers"/> and <see cref="Extern"/>.
     /// </summary>
-    private static string FormatMemberModifiers(IMember member)
+    private static string FormatMemberModifiers(IMember member) =>
+        member.DeclaringTypeDefinition?.Kind == TypeKind.Interface
+            ? FormatInterfaceMemberModifiers(member)
+            : FormatClassMemberModifiers(member) + Extern(member);
+
+    /// <summary>
+    /// <c> extern</c> for a member of a class or struct whose code lies outside the assembly by
+    /// its own flags, where C# writes the word, after the other modifiers as the decompiler
+    /// orders them: a method that is a platform invoke, an internal call or native code, as a
+    /// C++/CLI library's native functions are, and a property or event whose accessors all are
+    /// such methods. Two kinds without code get none. A delegate's methods, whose code the
+    /// runtime supplies, are no declaration C# writes, and compare calls their missing body the
+    /// runtime's (<see cref="AssemblyHost.WhyNoBody"/>). A method whose flags say nothing of
+    /// why it has no code is one of a reference assembly or a copy whose bodies a tool removed,
+    /// where the word would stand on every method, or else C#'s extern without an attribute,
+    /// whose type cannot load.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>SRMExtensions.HasBody</c>
+    /// counts no body for a method that is abstract or a platform invoke, whose implementation
+    /// flags hold any of 0x1007 (InternalCall, Native, OPTIL, Runtime, Unmanaged), or whose row
+    /// holds no address, and <c>CSharpDecompiler.DoDecompile</c> writes extern on such a method
+    /// that is not abstract and not an interface's, and on a property or event none of whose
+    /// accessors has a body; decompile of a delegate's Invoke alone therefore writes extern, and
+    /// a delegate decompiled whole shows no such method. The cases: the extern cases of
+    /// DeclarationFormTests.
+    /// </remarks>
+    private static string Extern(IMember member)
     {
-        if (member.DeclaringTypeDefinition?.Kind == TypeKind.Interface)
-            return FormatInterfaceMemberModifiers(member);
+        IMethod[] accessors = member switch
+        {
+            IMethod method => [method],
+            IProperty property => [property.Getter, property.Setter],
+            IEvent @event => [@event.AddAccessor, @event.RemoveAccessor, @event.InvokeAccessor],
+            _ => [],
+        };
+        var present = accessors.Where(accessor => accessor is not null).ToList();
+        return present.Count > 0 && present.All(CodeLiesOutside) ? " extern" : "";
+
+        static bool CodeLiesOutside(IMethod method)
+        {
+            var definition = method.MemberDefinition as IMethod ?? method;
+            if (definition.ParentModule is not MetadataModule module
+                || definition.MetadataToken.Kind != HandleKind.MethodDefinition)
+                return false;
+            var row = module.MetadataFile.Metadata.GetMethodDefinition((MethodDefinitionHandle)definition.MetadataToken);
+            return (row.Attributes & MethodAttributes.Abstract) == 0
+                && ((row.Attributes & MethodAttributes.PinvokeImpl) != 0
+                    || (row.ImplAttributes & (MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) != 0
+                    || (row.ImplAttributes & MethodImplAttributes.CodeTypeMask)
+                        is MethodImplAttributes.Native or MethodImplAttributes.OPTIL);
+        }
+    }
+
+    /// <summary>
+    /// The modifiers of a class's or struct's member but extern. An override is asked about
+    /// before abstract, since C# writes <c>abstract override</c> for an abstract member that
+    /// overrides: <c>abstract</c> alone, below a member of the same signature, declares a new
+    /// member that hides that one.
+    /// </summary>
+    private static string FormatClassMemberModifiers(IMember member)
+    {
         if (member.IsStatic) return " static";
         if (Overriding.Of(member))
             return member.IsAbstract ? " abstract override" : Overriding.IsSealed(member) ? " sealed override" : " override";
         if (member.IsAbstract) return " abstract";
-        if (member.IsVirtual) return " virtual";
+        if (Overriding.IsNewVirtual(member)) return " virtual";
         return "";
     }
 

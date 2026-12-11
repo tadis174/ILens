@@ -532,7 +532,9 @@ public static class CallSiteFinder
     /// </summary>
     private static IMethod NearestAccessor(IMethod method, MethodSemanticsAttributes kind)
     {
-        for (var member = method.AccessorOwner; member != null; member = Overriding.Overridden(member))
+        if (method.AccessorOwner is not { } owner)
+            return null;
+        foreach (var member in Overriding.OverriddenMembers(owner).Prepend(owner))
         {
             if (AccessorOfKind(member, kind) is { } accessor)
                 return accessor;
@@ -549,7 +551,7 @@ public static class CallSiteFinder
     /// </summary>
     private static T SeenBy<T>(IType receiver, T member) where T : class, IMember
     {
-        if (receiver is null || !(member.IsVirtual || Overriding.Of(member) || member.IsAbstract))
+        if (receiver is null || !Overriding.IsVirtual(member))
             return member;
         if (member is IMethod { AccessorOwner: { } owner } accessor)
             return (T)(IMember)(AccessorOfKind(SeenBy(receiver, owner), accessor.AccessorKind) ?? accessor);
@@ -682,8 +684,8 @@ public static class CallSiteFinder
     private static IMethod TargetReached(IMember resolved, Func<IMember, IMethod> part,
         HashSet<EntityHandle> targetTokens)
     {
-        for (var current = resolved.MemberDefinition; current != null;
-             current = Overriding.Overridden(current)?.MemberDefinition)
+        var definition = resolved.MemberDefinition;
+        foreach (var current in Overriding.OverriddenMembers(definition).Select(member => member.MemberDefinition).Prepend(definition))
         {
             if (part(current) is { } method && InAssembly(method) && targetTokens.Contains(method.MetadataToken))
                 return method;

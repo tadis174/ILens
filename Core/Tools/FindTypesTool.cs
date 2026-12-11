@@ -21,7 +21,6 @@ public static class FindTypesTool
         using var lease = registry.GetOrLoad(assembly);
         var host = lease.Host;
 
-        // IsNullOrEmpty rather than null, so an LLM passing "" for "omit" gets no filter.
         var byNamespace = !string.IsNullOrEmpty(@namespace);
         if (byNamespace)
             host.Resolver.RequireNamespace(@namespace);
@@ -44,6 +43,7 @@ public static class FindTypesTool
         types.Sort(StringComparer.Ordinal);
 
         return ListOutput.Format(types, limit, Noun.Regular("type"),
-            notShown: ListOutput.NotShown(leftOut, accessibility, types.Count == 0));
+            notShown: ListOutput.Notes(ListOutput.NotShown(leftOut, accessibility, types.Count == 0),
+                host.NotCheckedDeclarations));
     }
 }

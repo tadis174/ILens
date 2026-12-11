@@ -128,6 +128,25 @@ public sealed class FSharpCodeTests : IClassFixture<ILensServerFixture>
             }));
     }
 
+    // FSharpEvent's Publish getter returns an object expression, whose class F# writes apart from
+    // the getter: decompile of the property shows that code after the declaration, as decompile
+    // of the getter does, each part once.
+    [Fact]
+    public async Task Decompile_OfAProperty_ShowsTheCodeItsGetterHoldsApart()
+    {
+        var question = new Dictionary<string, object?>
+        {
+            ["assembly"] = _fsharpCorePath, ["type_name"] = "Microsoft.FSharp.Control.FSharpEvent<>",
+        };
+        string property = await CallToolText("decompile", new(question) { ["member_name"] = "Publish" });
+        string getter = await CallToolText("decompile", new(question) { ["member_name"] = "get_Publish" });
+
+        static string Parts(string code) => code[code.IndexOf("\n// Generated: ", StringComparison.Ordinal)..];
+        Assert.Contains("\n// Generated: ", property);
+        Assert.Equal(Parts(getter), Parts(property));
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(property, @"// Generated: .*\.ToString\(\)").Count);
+    }
+
     // inPing and inPong are called in two inner functions written in a lambda that call each
     // other, which F# lifts out into methods of the module before the lambda's class, so that
     // each function is the other's first caller in the method table. inDelegate is called in a
@@ -237,6 +256,33 @@ public sealed class FSharpCodeTests : IClassFixture<ILensServerFixture>
         Assert.Contains("\n" + used + "\n", text + "\n");
         // Neither the generated class's constructor nor its cached instance stands for that code.
         Assert.DoesNotContain("@", text);
+    }
+
+    // F# compiles a task { } into a state machine it starts in the function, as C# does an async
+    // method, but names neither the machine nor its fields as C# does: the answer is what the
+    // author wrote, without the builder, the awaiter and the catch that fails the task, as for C#.
+    [Fact]
+    public async Task Uses_OnAFunctionThatRunsATask_ListsWhatItsAuthorWrote()
+    {
+        var question = new Dictionary<string, object?>
+        {
+            ["assembly"] = _fsharpCodePath,
+            ["type_name"] = "FSharpCode.Shapes",
+            ["member_name"] = "viaTask",
+            ["kind"] = "uses",
+        };
+
+        Assert.Equal(
+            "2 symbols used by FSharpCode.Shapes.viaTask(int) [declared]:\n" +
+            "FSharpCode.Shapes.inTask(int)\n" +
+            "System.Threading.Tasks.Task.Delay(int)",
+            await CallToolText("analyze", question));
+
+        string[] all = (await CallToolText("analyze", new(question) { ["include_compiler_generated"] = true })).Split('\n');
+        Assert.Contains("System.Runtime.CompilerServices.AsyncTaskMethodBuilder<int>.Start<viaTask@57>(ref viaTask@57)", all);
+        Assert.Contains("System.Runtime.CompilerServices.TaskAwaiter.GetResult()", all);
+        Assert.Contains("Microsoft.FSharp.Control.TaskStateMachineData<int>.MethodBuilder", all);
+        Assert.Contains("System.Exception", all);
     }
 
     [Fact]

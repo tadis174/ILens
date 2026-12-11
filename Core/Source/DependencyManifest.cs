@@ -220,7 +220,8 @@ internal sealed class DependencyManifest
 
     /// <summary>
     /// Whether <paramref name="folder"/> lies in <paramref name="root"/> or below it, read from the
-    /// paths alone, as Windows normalizes them, without asking the file system.
+    /// paths alone, as the system normalizes them and as <see cref="PathGuard.PathComparison"/>
+    /// compares them, without asking the file system.
     /// </summary>
     private static bool LiesUnder(string folder, string root)
     {
@@ -228,8 +229,8 @@ internal sealed class DependencyManifest
         {
             var full = Path.GetFullPath(folder);
             var top = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            return full.Equals(top, StringComparison.OrdinalIgnoreCase)
-                || full.StartsWith(top + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            return full.Equals(top, PathGuard.PathComparison)
+                || full.StartsWith(top + Path.DirectorySeparatorChar, PathGuard.PathComparison);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {

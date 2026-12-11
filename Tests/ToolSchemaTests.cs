@@ -16,7 +16,7 @@ public sealed class ToolSchemaTests : IClassFixture<ILensServerFixture>
     /// that loads the whole tool list pays for these characters in every session, whether or not
     /// it calls a tool, so growth beyond this is a decision to raise the ceiling, not a side effect.
     /// </summary>
-    private const int Ceiling = 16896;
+    private const int Ceiling = 16977;
 
     /// <summary>
     /// The tools that list nothing and so take no limit: decompile answers with one type or

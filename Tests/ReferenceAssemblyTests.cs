@@ -8,9 +8,11 @@ namespace Tests;
 /// carries ReferenceAssemblyAttribute and holds a library's declarations without their code, so
 /// analyze's kinds that read code, search_code, find_harmony_dependencies and decompile refuse it
 /// rather than answer from its placeholders, which would say that nothing uses, calls or creates a
-/// member, or read as a member's code. The kinds that read declarations alone answer as for any
-/// assembly. The build of Plates that <see cref="CodelessAssembly"/> writes with the mark has bodies
-/// that hold code, so the mark alone decides, and the build without it is the control.
+/// member, or read as a member's code. The kinds that read declarations alone, and list_members,
+/// find_methods and find_types, answer as for any assembly and then say that such an assembly can
+/// leave out what lies outside the public API. The build of Plates that
+/// <see cref="CodelessAssembly"/> writes with the mark has bodies that hold code, so the mark alone
+/// decides, and the build without it is the control.
 /// </summary>
 public sealed class ReferenceAssemblyTests : IClassFixture<ILensServerFixture>
 {
@@ -18,6 +20,10 @@ public sealed class ReferenceAssemblyTests : IClassFixture<ILensServerFixture>
 
     private const string Refusal =
         "This assembly is a reference assembly, which holds a library's declarations without their code, so ";
+
+    private const string LeftOut =
+        "Not checked: what lies outside the public API, which a reference assembly can leave out; " +
+        "ask the build the library runs as";
 
     private readonly ILensServerFixture _server;
 
@@ -53,25 +59,106 @@ public sealed class ReferenceAssemblyTests : IClassFixture<ILensServerFixture>
         }
     }
 
+    // A type of another assembly is answered from the assembly's references, which a reference
+    // assembly can lack as well.
     [Theory]
-    [InlineData(null, "exposed_by")]
-    [InlineData(null, "extension_methods")]
-    [InlineData("Count", "overridden_by")]
-    [InlineData("Count", "implements")]
-    public async Task Analyze_AKindThatReadsDeclarations_OnAReferenceAssembly_AnswersAsWithoutTheMark(
-        string? memberName, string kind)
+    [InlineData(Stack, null, "exposed_by")]
+    [InlineData(Stack, null, "extension_methods")]
+    [InlineData(Stack, "Count", "overridden_by")]
+    [InlineData(Stack, "Count", "implements")]
+    [InlineData("System.IDisposable", null, "implemented_by")]
+    [InlineData("System.Object", null, "exposed_by")]
+    public async Task Analyze_AKindThatReadsDeclarations_OnAReferenceAssembly_AnswersAsWithoutTheMark_ThenSaysWhatItCanLeaveOut(
+        string typeName, string? memberName, string kind)
     {
         var marked = CodelessAssembly.Write(CodelessAssembly.Kind.Marked, second: false);
         var code = CodelessAssembly.Write(CodelessAssembly.Kind.Code, second: false);
         try
         {
-            Assert.Equal(await CallToolText("analyze", Analyze(code, Stack, memberName, kind)),
-                await CallToolText("analyze", Analyze(marked, Stack, memberName, kind)));
+            var unmarked = await CallToolText("analyze", Analyze(code, typeName, memberName, kind));
+            Assert.DoesNotContain("Not checked", unmarked);
+            Assert.Equal(unmarked + "\n" + LeftOut,
+                await CallToolText("analyze", Analyze(marked, typeName, memberName, kind)));
         }
         finally
         {
             CodelessAssembly.TryDelete(marked, code);
         }
+    }
+
+    // A compiler's reference assembly leaves out private members, and a reference pack internal
+    // types and members as well, so a list of declarations says what it cannot show, whatever
+    // accessibility it was asked with: a reference pack also leaves out the public members of the
+    // types it leaves out.
+    [Theory]
+    [InlineData("list_members", null)]
+    [InlineData("list_members", "all")]
+    [InlineData("find_methods", null)]
+    [InlineData("find_methods", "all")]
+    [InlineData("find_types", null)]
+    [InlineData("find_types", "public")]
+    public async Task ListingDeclarations_OnAReferenceAssembly_AnswersAsWithoutTheMark_ThenSaysWhatItCanLeaveOut(
+        string tool, string? accessibility)
+    {
+        var marked = CodelessAssembly.Write(CodelessAssembly.Kind.Marked, second: false);
+        var code = CodelessAssembly.Write(CodelessAssembly.Kind.Code, second: false);
+        try
+        {
+            var unmarked = await CallToolText(tool, Listing(code));
+            Assert.DoesNotContain("Not checked", unmarked);
+            Assert.Equal(unmarked + "\n" + LeftOut, await CallToolText(tool, Listing(marked)));
+        }
+        finally
+        {
+            CodelessAssembly.TryDelete(marked, code);
+        }
+
+        Dictionary<string, object?> Listing(string path)
+        {
+            var arguments = new Dictionary<string, object?> { ["assembly"] = path };
+            if (tool == "list_members")
+                arguments["type_name"] = Stack;
+            if (accessibility is not null)
+                arguments["accessibility"] = accessibility;
+            return arguments;
+        }
+    }
+
+    // A name the assembly does not have reads alike whether it was misspelled or left out, so an
+    // error that says a type, a namespace or a member was not found says what such an assembly can
+    // leave out; compare says it of each build that is one.
+    [Theory]
+    [InlineData("list_members")]
+    [InlineData("find_methods")]
+    [InlineData("find_types")]
+    [InlineData("analyze")]
+    [InlineData("compare")]
+    public async Task NotFound_OnAReferenceAssembly_SaysWhatItCanLeaveOut(string tool)
+    {
+        var marked = CodelessAssembly.Write(CodelessAssembly.Kind.Marked, second: false);
+        var code = CodelessAssembly.Write(CodelessAssembly.Kind.Code, second: false);
+        try
+        {
+            var unmarked = await CallToolError(tool, Question(code));
+            Assert.DoesNotContain("reference assembly", unmarked);
+            var subject = tool == "compare" ? "A is a reference assembly" : "This assembly is a reference assembly";
+            Assert.Equal(
+                $"{unmarked} {subject}, which can leave out what lies outside the public API; " +
+                "ask the build the library runs as.",
+                await CallToolError(tool, Question(marked)));
+        }
+        finally
+        {
+            CodelessAssembly.TryDelete(marked, code);
+        }
+
+        Dictionary<string, object?> Question(string path) => tool switch
+        {
+            "find_types" => new() { ["assembly"] = path, ["namespace"] = "Plates.Missing" },
+            "analyze" => Analyze(path, Stack, "Missing", "overridden_by"),
+            "compare" => new() { ["assembly_a"] = path, ["assembly_b"] = code, ["type_name"] = "Plates.Missing" },
+            _ => new() { ["assembly"] = path, ["type_name"] = "Plates.Missing" },
+        };
     }
 
     // The mark itself is a declaration, which applied_to finds on the assembly.
@@ -82,7 +169,8 @@ public sealed class ReferenceAssemblyTests : IClassFixture<ILensServerFixture>
         try
         {
             Assert.Equal(
-                "1 symbol marked with System.Runtime.CompilerServices.ReferenceAssemblyAttribute:\nassembly Plates",
+                "1 symbol marked with System.Runtime.CompilerServices.ReferenceAssemblyAttribute:\nassembly Plates\n" +
+                LeftOut,
                 await CallToolText("analyze",
                     Analyze(path, "System.Runtime.CompilerServices.ReferenceAssemblyAttribute", null, "applied_to")));
         }

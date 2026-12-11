@@ -73,6 +73,61 @@ public sealed class ByReferenceUseTests
             await Uses(_shared.Client, Path.Combine(_testOutput, "ExternalUser.dll")));
     }
 
+    // The mark of a field question names the method a field is passed to as uses names it: with
+    // the keyword its declaration has where its library is read, and otherwise with ref and the
+    // line that says which library would have said the keyword.
+    [Fact]
+    public async Task WhoWritesAField_NamesTheMethodItIsPassedTo_AsUsesNamesIt()
+    {
+        var path = Path.Combine(_testOutput, "ExternalUser.dll");
+        const string Header = "1 writer of ExternalUser.Keywords.Clerk._taken [declared]:\n" +
+            "ExternalUser.Keywords.Clerk.TakeFirst() (may write: passes it by ref to ExternalLib.Vault.TryTake(";
+        Assert.Equal(
+            Header + "int, out string))",
+            await Analyze(_references.Client, path, "_taken", "ExternalUser.Keywords.Clerk", "assigned_by"));
+        Assert.Equal(
+            Header + "int, ref string))\n" +
+            "Not checked: whether ref on a method of ExternalLib.Vault is out, in or ref readonly; " +
+            "ILens could not load ExternalLib, Version=1.0.0.0",
+            await Analyze(_shared.Client, path, "_taken", "ExternalUser.Keywords.Clerk", "assigned_by"));
+    }
+
+    // A lambda's mark stands on the line of the method the lambda is written in, and the answer
+    // ends with the line on keywords for it as for the method's own mark. Where that method also
+    // stores into the field, its line has no mark, and the answer ends with no such line.
+    [Fact]
+    public async Task WhoWritesAField_EndsWithTheLineOnKeywords_ForTheMarksItShows()
+    {
+        var path = Path.Combine(_testOutput, "ExternalUser.dll");
+        Assert.Equal(
+            "1 writer of ExternalUser.Keywords.Clerk._later [declared]:\n" +
+            "ExternalUser.Keywords.Clerk.TakeLater() (may write: passes it by ref to ExternalLib.Vault.TryTake(int, ref string))\n" +
+            "Not checked: whether ref on a method of ExternalLib.Vault is out, in or ref readonly; " +
+            "ILens could not load ExternalLib, Version=1.0.0.0",
+            await Analyze(_shared.Client, path, "_later", "ExternalUser.Keywords.Clerk", "assigned_by"));
+        Assert.Equal(
+            "1 writer of ExternalUser.Keywords.Clerk._both [declared]:\nExternalUser.Keywords.Clerk.TakeBoth()",
+            await Analyze(_shared.Client, path, "_both", "ExternalUser.Keywords.Clerk", "assigned_by",
+                includeCompilerGenerated: true));
+    }
+
+    // An event's answer marks a method that passes its subscriber list by reference as a field's
+    // answer does, and ends the same way where the method's library was not read.
+    [Fact]
+    public async Task WhoUsesAnEvent_EndsWithTheLineOnKeywords_ForTheMarkOfItsSubscriberList()
+    {
+        var path = Path.Combine(_testOutput, "ExternalUser.dll");
+        const string Answer = "1 user of ExternalUser.Keywords.Clerk.Changed [declared] " +
+            "(via add_Changed, remove_Changed, the subscriber list):\n" +
+            "ExternalUser.Keywords.Clerk.Quiet() (may read or write: passes it by ref to " +
+            "ExternalLib.Vault.Silence(ref EventHandler))";
+        Assert.Equal(Answer, await Analyze(_references.Client, path, "Changed", "ExternalUser.Keywords.Clerk", "used_by"));
+        Assert.Equal(
+            Answer + "\nNot checked: whether ref on a method of ExternalLib.Vault is out, in or ref readonly; " +
+            "ILens could not load ExternalLib, Version=1.0.0.0",
+            await Analyze(_shared.Client, path, "Changed", "ExternalUser.Keywords.Clerk", "used_by"));
+    }
+
     // What a property uses is asked of its accessors, and the answer ends the same way.
     [Fact]
     public async Task Uses_OnAProperty_SaysSoAsWell()
@@ -215,6 +270,86 @@ public sealed class ByReferenceUseTests
                 (client, assembly) => Analyze(client, assembly, "Fill", "Shared.Box", "used_by")));
     }
 
+    // Decompiled code writes the keyword it could not read as ref, and says so in a line under the
+    // code, as uses does; the code of a member and of the whole class alike.
+    [Theory]
+    [InlineData("Count")]
+    [InlineData("First")]
+    [InlineData(null)]
+    public async Task Decompile_EndsWithTheLineOnKeywords_WhenTheLibraryIsNotFound(string? member)
+    {
+        string code = await Decompile(_shared.Client, Path.Combine(_testOutput, "ExternalUser.dll"),
+            "ExternalUser.Keywords.Clerk", member);
+
+        Assert.Contains("TryTake(", code);
+        Assert.EndsWith("}\n" + CodeVaultLine + "ILens could not load ExternalLib, Version=1.0.0.0\n", code);
+    }
+
+    [Fact]
+    public async Task Decompile_HasNoLineOnKeywords_WhenTheLibraryIsFound()
+    {
+        string code = await Decompile(_references.Client, Path.Combine(_testOutput, "ExternalUser.dll"),
+            "ExternalUser.Keywords.Clerk", "Count");
+
+        Assert.Contains("vault.TryTake(1, out ", code);
+        Assert.DoesNotContain("Not checked", code);
+    }
+
+    // The decompiler writes the call through LibB with the keyword of LibA's Fill, which the code
+    // alone does not show; the line names LibB, as uses does.
+    [Fact]
+    public async Task Decompile_NamesTheLibraryNotFound_WhenAnotherLibraryDeclaresTheMethod()
+    {
+        Assert.Equal(
+            "// Calls.User.Twice(ref int) → void\nusing Shared;\n\n" +
+            "public static void Twice(ref int P_0)\n{\n\tBox.Fill(out P_0);\n\tBox.Fill(out P_0);\n}\n" +
+            "// " + CodeBoxLine + "ILens could not load LibB, Version=1.0.0.0\n",
+            await AskOfCalls(withFill: true, (client, assembly) => Decompile(client, assembly, "Calls.User", "Twice")));
+    }
+
+    // A search ends with the line where a matching line passes an argument by reference, and
+    // without it where none does.
+    [Fact]
+    public async Task SearchCode_EndsWithTheLineOnKeywords_OnlyWhereALineShowsAKeyword()
+    {
+        string assembly = Path.Combine(_testOutput, "ExternalUser.dll");
+        string taking = await SearchCode(_shared.Client, assembly, "TryTake", "ExternalUser.Keywords.Clerk");
+        string field = await SearchCode(_shared.Client, assembly, "_vault = ", "ExternalUser.Keywords.Clerk");
+
+        Assert.EndsWith("\n" + CodeVaultLine["// ".Length..] + "ILens could not load ExternalLib, Version=1.0.0.0", taking);
+        Assert.Equal(
+            "1 line matching _vault =  in ExternalUser.Keywords.Clerk:\n" +
+            "ExternalUser.Keywords.Clerk._vault\n  private readonly Vault _vault = new Vault();",
+            field);
+    }
+
+    private const string CodeVaultLine =
+        "// Not checked: whether the keyword of an argument passed by reference to a method of " +
+        "ExternalLib.Vault is the one it declares; ";
+
+    private const string CodeBoxLine =
+        "Not checked: whether the keyword of an argument passed by reference to a method of " +
+        "Shared.Box is the one it declares; ";
+
+    private static async Task<string> Decompile(McpClient client, string assembly, string type, string? member)
+    {
+        var arguments = new Dictionary<string, object?> { ["assembly"] = assembly, ["type_name"] = type };
+        if (member is not null)
+            arguments["member_name"] = member;
+        return await Text(client, "decompile", arguments);
+    }
+
+    private static Task<string> SearchCode(McpClient client, string assembly, string regex, string type) =>
+        Text(client, "search_code", new() { ["assembly"] = assembly, ["regex"] = regex, ["type_name"] = type });
+
+    private static async Task<string> Text(McpClient client, string tool, Dictionary<string, object?> arguments)
+    {
+        CallToolResult result = await client.CallToolAsync(tool, arguments);
+        string text = string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
+        Assert.True(result.IsError != true, $"{tool} returned an error: {text}");
+        return text;
+    }
+
     private const string BoxLine = "Not checked: whether ref on a method of Shared.Box is out, in or ref readonly; ";
 
     /// <summary>What <paramref name="member"/> of Calls.User uses, as <see cref="AskOfCalls"/> asks it.</summary>
@@ -270,15 +405,18 @@ public sealed class ByReferenceUseTests
     /// <paramref name="type"/>, which must be no error.
     /// </summary>
     private static async Task<string> Analyze(McpClient client, string assembly, string member, string type,
-        string kind)
+        string kind, bool includeCompilerGenerated = false)
     {
-        CallToolResult result = await client.CallToolAsync("analyze", new Dictionary<string, object?>
+        var arguments = new Dictionary<string, object?>
         {
             ["assembly"] = assembly,
             ["type_name"] = type,
             ["member_name"] = member,
             ["kind"] = kind,
-        });
+        };
+        if (includeCompilerGenerated)
+            arguments["include_compiler_generated"] = true;
+        CallToolResult result = await client.CallToolAsync("analyze", arguments);
         string text = string.Join(
             "\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
         Assert.True(result.IsError != true, $"analyze returned an error: {text}");

@@ -47,13 +47,20 @@
 #
 # Exit codes: 0 = every call was answered, 1 = a tool answered with an error,
 # 2 = anything else: usage, build, a server that did not start, stopped answering
-# or took longer than -TimeoutSeconds, or an error of this script.
+# or took longer than -TimeoutSeconds, or an error of this script. An unknown
+# option, a value without an option or a value of the wrong kind ends the script
+# with 2 as well; an option given without its value fails PowerShell's binding
+# before the script runs, which ends it with PowerShell's message and exit 1.
 #
 # Output cut short, by Select-Object -First or by Bash's head after pwsh, changes
 # only what is shown: every call is still asked, the server log written, and the
 # exit code is that of the whole run.
 
-[CmdletBinding()]
+# PowerShell's binding fails before the script's first statement, and pwsh -File then
+# ends with 1, which a caller would read as a tool's error answer. So no parameter binds
+# by position, an argument no parameter takes lands in $Unbound, and -TimeoutSeconds is
+# checked below, where the script can end with 2.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     # Not mandatory: PowerShell asks for a missing mandatory value, and a session that
     # runs this script from a shell whose input stays open waits until its command is cut off.
@@ -66,8 +73,9 @@ param(
     [switch]$ToolParameters,
     [switch]$Memory,
     [string]$ServerLog,
-    [int]$TimeoutSeconds,
-    [string]$ILensExe
+    $TimeoutSeconds = 0,
+    [string]$ILensExe,
+    [Parameter(ValueFromRemainingArguments)][object[]]$Unbound
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,6 +102,20 @@ trap {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+# Whether it was given, since a lone value such as '' or 0 tests as false.
+if ($PSBoundParameters.ContainsKey('Unbound')) {
+    Write-Host "[SETUP] No option takes $(@($Unbound | ForEach-Object { "'$_'" }) -join ', ')."
+    exit 2
+}
+# A whole number only: [int] in the param block rounded 1.5 to 2 and read 0.4 as 0, which
+# means no limit.
+$number = 0
+if (-not [int]::TryParse([string]$TimeoutSeconds, [System.Globalization.NumberStyles]::Integer, [cultureinfo]::InvariantCulture, [ref]$number)) {
+    Write-Host "[SETUP] -TimeoutSeconds takes a whole number, not $TimeoutSeconds."
+    exit 2
+}
+$TimeoutSeconds = $number
 
 if (@($Tool, $CallsFile, $ToolList.IsPresent, $ToolParameters.IsPresent | Where-Object { $_ }).Count -ne 1) {
     Write-Host "[SETUP] Give exactly one of -Tool, -CallsFile, -ToolList and -ToolParameters."

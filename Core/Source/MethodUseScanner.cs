@@ -49,6 +49,17 @@ namespace ILens;
 /// line: the rethrow after an awaited disposal, which an <c>await foreach</c> brings.
 /// </para>
 /// <para>
+/// F# compiles a <c>task { }</c> and the other resumable code of FSharp.Core into a struct of
+/// its own naming that implements <c>IResumableStateMachine&lt;TData&gt;</c>, and keeps the
+/// builder in the data it carries, so its machinery is told by its shape
+/// (<see cref="AddResumableMachinery"/>), and the function that starts it is found by any field
+/// of the struct it sets. What the handler of the outermost catch in a state machine's
+/// <c>MoveNext</c> names is the compiler's as well, in both languages: the compiler puts the
+/// whole body in that block to fail the task with what it throws, and F#'s handler casts the
+/// object it catches to <c>System.Exception</c>, where C#'s catch names that type in the
+/// handler's row, which the scan does not read.
+/// </para>
+/// <para>
 /// A read or write of the field that holds an event's subscribers is a use of the event
 /// (<see cref="CompilerGeneratedFilter.EventOf"/>): raising an event reads that field, which
 /// C# source and VB's <c>RaiseEvent</c> both name by the event's name, and the field counts as
@@ -117,18 +128,33 @@ public static class MethodUseScanner
 
         var method = module.GetDefinition(handle);
         var context = new GenericContext(method.DeclaringTypeDefinition?.TypeParameters, method.TypeParameters);
-        var members = new List<IEntity>();
-        var named = new List<IType>();
+        // Each with whether the compiler's handler around MoveNext's body names it.
+        var members = new List<(IEntity Member, bool InHandler)>();
+        var named = new List<(IType Type, bool InHandler)>();
+        var unread = new List<(UnreadMember Member, bool InHandler)>();
 
         // The machinery of the async method this part belongs to: of the generated class that
         // declares it, and of each one it starts, which it does by setting up the builder.
         var machinery = new HashSet<FullTypeName>();
         var inGeneratedClass = AddMachineryOf(method.DeclaringTypeDefinition, machinery);
+        // F#'s machinery, unlike C#'s, stands in the decompiled code (CompilerUse.ShownInCode).
+        var shown = method.DeclaringTypeDefinition is { } declaringClass && IsResumable(declaringClass);
+        // The instructions of the handler that catches what the method's body throws and fails
+        // the task with it, which the compiler wraps the whole body of MoveNext in.
+        var outerHandler = (Start: -1, End: -1);
+        // The classes whose fields the code names, each asked once whether it is F#'s state machine.
+        var classesRead = new HashSet<FullTypeName>();
+        // Whether each type whose members F#'s state machine names is a builder, asked once.
+        var builders = new Dictionary<FullTypeName, bool>();
         try
         {
-            var reader = file.GetMethodBody(definition.RelativeVirtualAddress).GetILReader();
+            var body = file.GetMethodBody(definition.RelativeVirtualAddress);
+            if (inGeneratedClass && method.Name == "MoveNext")
+                outerHandler = OuterHandler(body);
+            var reader = body.GetILReader();
             while (reader.RemainingBytes > 0)
             {
+                var offset = reader.Offset;
                 var opCode = reader.DecodeOpCode();
                 if (!NamesASymbol(opCode))
                 {
@@ -137,7 +163,7 @@ public static class MethodUseScanner
                 }
                 var token = MetadataTokenHelpers.EntityHandleOrNil(reader.ReadInt32());
                 if (!token.IsNil)
-                    Resolve(token);
+                    Resolve(token, offset >= outerHandler.Start && offset < outerHandler.End);
             }
         }
         catch (BadImageFormatException)
@@ -147,19 +173,21 @@ public static class MethodUseScanner
 
         // The generated class's constructor is the compiler's as a whole.
         var compilerWroteAll = inGeneratedClass && method.IsConstructor;
-        foreach (var member in members)
-            used.Add(compilerWroteAll || IsMachinery(member) ? new CompilerUse(member) : member);
-        foreach (var type in named)
+        foreach (var (member, inHandler) in members)
+            used.Add(compilerWroteAll || inHandler || IsMachinery(member) ? new CompilerUse(member, shown) : member);
+        foreach (var (member, inHandler) in unread)
+            used.Add(compilerWroteAll || inHandler ? new CompilerUse(member, shown) : member);
+        foreach (var (type, inHandler) in named)
         {
             // A machinery type the code names is one the compiler clears, with everything
             // it is built from.
-            var compilerWrote = compilerWroteAll || Names(type);
+            var compilerWrote = compilerWroteAll || inHandler || Names(type);
             var types = new NamedTypeCollector();
             type.AcceptVisitor(types);
-            used.AddRange(compilerWrote ? types.Found.Select(found => new CompilerUse(found)) : types.Found);
+            used.AddRange(compilerWrote ? types.Found.Select(found => new CompilerUse(found, shown)) : types.Found);
         }
 
-        void Resolve(EntityHandle token)
+        void Resolve(EntityHandle token, bool inHandler)
         {
             try
             {
@@ -167,17 +195,30 @@ public static class MethodUseScanner
                 {
                     case HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification:
                         if (Decoding.OrNull(() => module.ResolveType(token, context)) is { } type)
-                            named.Add(type);
+                            named.Add((type, inHandler));
                         break;
                     case HandleKind.FieldDefinition or HandleKind.MethodDefinition
                         or HandleKind.MemberReference or HandleKind.MethodSpecification:
                         if (Decoding.OrNull(() => module.ResolveEntity(token, context)) is { } member)
                         {
-                            if (member is IMethod called && MemberReferenceOf(file.Metadata, token) is { } row)
+                            if (member is IMethod called && CallRows.RowOf(file.Metadata, token) is { } row)
                                 member = calls.Read(module, called, row);
-                            members.Add(HolderOrMember(member, module, owner));
+                            members.Add((HolderOrMember(member, module, owner), inHandler));
+                            // The method that starts a state machine sets up its builder: through
+                            // the field C# keeps it in, or through any field of F#'s state machine,
+                            // which keeps it in the data it carries.
                             if (member is IField { Name: BuilderField } builder)
                                 AddMachineryOf(builder.DeclaringTypeDefinition, machinery);
+                            else if (member is IField { DeclaringTypeDefinition: { } declaring }
+                                && classesRead.Add(declaring.FullTypeName) && IsResumable(declaring))
+                            {
+                                AddMachineryOf(declaring, machinery);
+                                shown = true;
+                            }
+                        }
+                        else if (UnreadMember.Of(module, token, context) is { } unreadMember)
+                        {
+                            unread.Add((unreadMember, inHandler));
                         }
                         break;
                 }
@@ -188,32 +229,24 @@ public static class MethodUseScanner
             }
         }
 
+        // F#'s builder sits in the data its state machine carries, whose definition FSharp.Core
+        // holds, so it is told by its shape where it is used, also where FSharp.Core is not loaded.
         bool IsMachinery(IEntity member) => member switch
         {
             IMethod { Name: "GetAwaiter" } awaited when Names(awaited.ReturnType) => true,
-            IMember declared => Names(declared.DeclaringType),
+            IMember declared => Names(declared.DeclaringType) || (shown && IsBuilder(declared.DeclaringType)),
             _ => false,
         };
+
+        bool IsBuilder(IType type) =>
+            NameOf(type) is { } name
+            && (builders.TryGetValue(name, out var isBuilder) ? isBuilder : builders[name] = IsMethodBuilder(type));
 
         bool Names(IType type) => machinery.Count > 0 && NameOf(type) is { } name && machinery.Contains(name);
     }
 
     /// <summary>The field an async method's generated class keeps its builder in.</summary>
     private const string BuilderField = "<>t__builder";
-
-    /// <summary>
-    /// The member reference row a method token names: the token itself, or the method of a
-    /// method specification. Null for a method the assembly defines.
-    /// </summary>
-    private static MemberReferenceHandle? MemberReferenceOf(MetadataReader metadata, EntityHandle token) =>
-        token.Kind switch
-        {
-            HandleKind.MemberReference => (MemberReferenceHandle)token,
-            HandleKind.MethodSpecification
-                when metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method is
-                    { Kind: HandleKind.MemberReference } method => (MemberReferenceHandle)method,
-            _ => null,
-        };
 
     /// <summary>
     /// The event whose subscribers <paramref name="member"/> holds, or the property whose value
@@ -237,11 +270,19 @@ public static class MethodUseScanner
     /// <summary>
     /// Adds the types of the fields <paramref name="generatedClass"/> keeps an async method's
     /// bookkeeping in, by the names the C# compiler gives them: the builder, each awaiter
-    /// (<c>&lt;&gt;u__1</c>), and for an async iterator the pending result. True when the
-    /// class has a builder, which only the generated class of an async method has.
+    /// (<c>&lt;&gt;u__1</c>), and for an async iterator the pending result; for F#'s state
+    /// machine, by their shapes (<see cref="AddResumableMachinery"/>). True when the class has a
+    /// builder, which only the generated class of an async method and F#'s state machine have.
     /// </summary>
     private static bool AddMachineryOf(ITypeDefinition generatedClass, HashSet<FullTypeName> machinery)
     {
+        if (generatedClass is null)
+            return false;
+        if (IsResumable(generatedClass) && ResumableData(generatedClass) is { } data)
+        {
+            AddResumableMachinery(generatedClass, data, machinery);
+            return true;
+        }
         if (generatedClass is not { Name: ['<', ..] })
             return false;
 
@@ -256,6 +297,78 @@ public static class MethodUseScanner
                 machinery.Add(name);
         }
         return hasBuilder;
+    }
+
+    /// <summary>The interface F#'s compiled resumable code, such as a <c>task { }</c>, implements.</summary>
+    private static readonly FullTypeName ResumableStateMachine =
+        new("Microsoft.FSharp.Core.CompilerServices.IResumableStateMachine`1");
+
+    /// <summary>
+    /// True for a state machine F# compiled from resumable code: a generated class that implements
+    /// <c>IResumableStateMachine&lt;TData&gt;</c>. FSharp.Core's own <c>ResumableStateMachine</c>,
+    /// which its fallback for code the compiler could not make a state machine of runs, implements
+    /// it as well, and the calls of that fallback are its authors'.
+    /// </summary>
+    private static bool IsResumable(ITypeDefinition type) =>
+        CompilerGeneratedFilter.IsCompilerGenerated(type) && ResumableData(type) is not null;
+
+    /// <summary>
+    /// The data an F# state machine carries, the type argument of its
+    /// <c>IResumableStateMachine&lt;TData&gt;</c>, such as <c>TaskStateMachineData&lt;T&gt;</c>
+    /// for a <c>task { }</c>; null for a type that is no such state machine.
+    /// </summary>
+    private static IType ResumableData(ITypeDefinition type) =>
+        type.DirectBaseTypes
+            .OfType<ParameterizedType>()
+            .FirstOrDefault(baseType => baseType.GenericType.GetDefinitionOrUnknown()?.FullTypeName == ResumableStateMachine)
+            ?.TypeArguments[0];
+
+    /// <summary>
+    /// Adds the machinery of an F# state machine, which F# names by the builder that writes it
+    /// rather than by fixed rules, so it is told by its shape: the data the machine carries,
+    /// and each field of the machine whose type is an awaiter, one that implements
+    /// <c>INotifyCompletion</c>. The machine's other fields hold the values its code captured,
+    /// whose types are the author's. The builder the data holds is told where it is used
+    /// (<see cref="IsMethodBuilder"/>), since the data's definition lies in FSharp.Core.
+    /// </summary>
+    private static void AddResumableMachinery(ITypeDefinition stateMachine, IType data, HashSet<FullTypeName> machinery)
+    {
+        if (NameOf(data) is { } dataName)
+            machinery.Add(dataName);
+        foreach (var field in stateMachine.Fields)
+            if (IsAwaiter(field.Type) && NameOf(field.Type) is { } name)
+                machinery.Add(name);
+    }
+
+    /// <summary>
+    /// True for a builder of an async method: a type that declares
+    /// <c>SetStateMachine(IAsyncStateMachine)</c>, as every such builder does.
+    /// </summary>
+    private static bool IsMethodBuilder(IType type) =>
+        type.GetMethods(method => method.Name == "SetStateMachine" && method.Parameters.Count == 1
+                && method.Parameters[0].Type.FullName == "System.Runtime.CompilerServices.IAsyncStateMachine",
+            GetMemberOptions.IgnoreInheritedMembers)
+            .Any();
+
+    /// <summary>True for an awaiter: a type that implements <c>INotifyCompletion</c>.</summary>
+    private static bool IsAwaiter(IType type) =>
+        type.GetAllBaseTypes().Any(baseType => baseType.FullName == "System.Runtime.CompilerServices.INotifyCompletion");
+
+    /// <summary>
+    /// The instructions, as the range of their offsets, of the handler of the outermost catch in
+    /// <paramref name="body"/>, the one whose protected block holds every other; an empty range
+    /// where the body has none. In a state machine's <c>MoveNext</c> the C# and the F# compiler
+    /// both put the whole body in such a block, whose handler fails the task with the exception,
+    /// and the author's own blocks nest inside it.
+    /// </summary>
+    private static (int Start, int End) OuterHandler(MethodBodyBlock body)
+    {
+        var outer = body.ExceptionRegions
+            .Where(region => region.Kind == ExceptionRegionKind.Catch)
+            .OrderByDescending(region => region.TryLength)
+            .Select(region => (Found: true, region.HandlerOffset, region.HandlerLength))
+            .FirstOrDefault();
+        return outer.Found ? (outer.HandlerOffset, outer.HandlerOffset + outer.HandlerLength) : (-1, -1);
     }
 
     /// <summary>
@@ -291,15 +404,85 @@ public static class MethodUseScanner
     }
 
     /// <summary>
+    /// A member of another class that the code names through a member reference row whose
+    /// signature cannot be decoded (<see cref="Decoding"/>), as a result: known by its class and
+    /// its name alone, and written with <c>(?)</c> for a method's parameters, the mark for a part
+    /// ILens cannot read, as used_by writes it (<see cref="TypeUsageScanner.ReferencedMember"/>).
+    /// The runtime finds no method for such a row, but the code names it, and an answer that left
+    /// it out would no longer show every member the code names. A call through a method
+    /// specification whose type arguments cannot be decoded names its row's member so as well,
+    /// where used_by, which reads the row alone, writes its parameters.
+    /// </summary>
+    public sealed class UnreadMember : ISymbol
+    {
+        private UnreadMember(FullTypeName declaringType, string name, bool isMethod)
+        {
+            DeclaringType = declaringType;
+            Name = name;
+            IsMethod = isMethod;
+        }
+
+        public FullTypeName DeclaringType { get; }
+
+        public string Name { get; }
+
+        public bool IsMethod { get; }
+
+        public SymbolKind SymbolKind => IsMethod ? SymbolKind.Method : SymbolKind.Field;
+
+        /// <summary>
+        /// The member the row of a method or field token names, where the row can be read and
+        /// its class named; null otherwise, as for a token naming a row the file lacks or a
+        /// method the assembly defines.
+        /// </summary>
+        public static UnreadMember Of(MetadataModule module, EntityHandle token, GenericContext context)
+        {
+            var metadata = module.MetadataFile.Metadata;
+            if ((token.Kind == HandleKind.MemberReference ? (MemberReferenceHandle)token : CallRows.RowOf(metadata, token))
+                is not { } row)
+                return null;
+            try
+            {
+                var reference = metadata.GetMemberReference(row);
+                var parent = reference.Parent;
+                FullTypeName? type = parent.Kind is HandleKind.TypeReference or HandleKind.TypeDefinition
+                    ? parent.GetFullTypeName(metadata)
+                    : parent.Kind == HandleKind.TypeSpecification
+                        ? Decoding.OrNull(() => module.ResolveType(parent, context))?.GetDefinitionOrUnknown()?.FullTypeName
+                        : null;
+                return type is { } declaring
+                    ? new UnreadMember(declaring, metadata.GetString(reference.Name),
+                        reference.GetKind() == MemberReferenceKind.Method)
+                    : null;
+            }
+            catch (BadImageFormatException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
     /// What only the code the compiler wrote into an async method uses, as a result: the
-    /// builder's and the awaiters' members and types. Counts as compiler-generated, so an
-    /// answer lists it only when asked to, and is printed as the symbol it holds.
+    /// builder's and the awaiters' members and types, and what the catch around a state
+    /// machine's body names. Counts as compiler-generated, so an answer lists it only when asked
+    /// to, and is printed as the symbol it holds.
     /// </summary>
     public sealed class CompilerUse : ISymbol
     {
-        public CompilerUse(ISymbol symbol) => Symbol = symbol;
+        public CompilerUse(ISymbol symbol, bool shownInCode)
+        {
+            Symbol = symbol;
+            ShownInCode = shownInCode;
+        }
 
         public ISymbol Symbol { get; }
+
+        /// <summary>
+        /// True where the decompiled code writes the use, as it writes F#'s state machine and the
+        /// function that starts it, where it folds C#'s into the await.
+        /// </summary>
+        public bool ShownInCode { get; }
 
         public string Name => Symbol.Name;
 

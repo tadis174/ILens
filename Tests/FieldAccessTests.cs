@@ -5,9 +5,10 @@ namespace Tests;
 
 /// <summary>
 /// End-to-end tests for read_by and assigned_by on fields used through the address the
-/// compiler takes. The fixture under Tests/Fixtures/FieldAccess/ compiles to FieldAccess.dll
-/// alongside the shared inspection target; each method of its <c>Holder</c> uses one field in
-/// one way, and no method loads or stores a field directly unless its name says so.
+/// compiler takes, and for used_by on an event whose subscriber list is used so. The fixture
+/// under Tests/Fixtures/FieldAccess/ compiles to FieldAccess.dll alongside the shared inspection
+/// target; each method of its <c>Holder</c> uses one field in one way, and no method loads or
+/// stores a field directly unless its name says so.
 /// </summary>
 public sealed class FieldAccessTests : IClassFixture<ILensServerFixture>
 {
@@ -21,13 +22,15 @@ public sealed class FieldAccessTests : IClassFixture<ILensServerFixture>
         // A call on a number reads it. A reference passed to a method of the assembly counts as
         // what that method's body does with it, and an out argument writes it. A reference held
         // in a local is followed to its uses, and a lambda's use counts for the method it is in.
+        // A method of another library that receives the reference is named as its declaration
+        // says, with out where uses writes out.
         {
             Holder, "Number", "assigned_by",
             [
                 "FieldAccess.Holder.BumpNumber()",
                 "FieldAccess.Holder.FillNumber()",
                 "FieldAccess.Holder.OverwriteNumber()",
-                "FieldAccess.Holder.ParseNumber(string) (may write: passes it by ref to System.Int32.TryParse(string, ref int))",
+                "FieldAccess.Holder.ParseNumber(string) (may write: passes it by ref to System.Int32.TryParse(string, out int))",
                 "FieldAccess.Holder.SetThroughRefLocal(bool)",
             ]
         },
@@ -38,7 +41,7 @@ public sealed class FieldAccessTests : IClassFixture<ILensServerFixture>
                 "FieldAccess.Holder.LookAtNumber()",
                 "FieldAccess.Holder.NumberLater()",
                 "FieldAccess.Holder.NumberText()",
-                "FieldAccess.Holder.ParseNumber(string) (may read: passes it by ref to System.Int32.TryParse(string, ref int))",
+                "FieldAccess.Holder.ParseNumber(string) (may read: passes it by ref to System.Int32.TryParse(string, out int))",
             ]
         },
         { Holder, "Total", "assigned_by", [] },
@@ -130,6 +133,28 @@ public sealed class FieldAccessTests : IClassFixture<ILensServerFixture>
         });
 
         Assert.Equal(expected, ResultLines(text));
+    }
+
+    // Who uses an event asks its subscriber list who reads and who writes it, and a method that
+    // only passes the list on by reference to code no body in the assembly shows is marked as
+    // the list's own answers mark it, under both questions at once.
+    [Fact]
+    public async Task UsedBy_OnAnEventWhoseSubscriberListIsPassedOnByReference_MarksTheMethodThatMayUseIt()
+    {
+        string text = await CallToolText("analyze", new()
+        {
+            ["assembly"] = _fieldAccessPath,
+            ["type_name"] = "FieldAccess.Alarm",
+            ["member_name"] = "Sounded",
+            ["kind"] = "used_by",
+        });
+
+        Assert.Equal(
+            "2 users of FieldAccess.Alarm.Sounded [declared] (via add_Sounded, remove_Sounded, the subscriber list):\n" +
+            "FieldAccess.Alarm.Mute() (may read or write: passes it by ref to " +
+            "System.Threading.Interlocked.Exchange<EventHandler>(ref EventHandler, EventHandler))\n" +
+            "FieldAccess.Alarm.Sound()",
+            text);
     }
 
     /// <summary>The result lines of an <c>analyze</c> response, with its header line dropped.</summary>

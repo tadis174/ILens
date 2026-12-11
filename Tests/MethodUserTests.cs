@@ -26,57 +26,57 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
     // asked through their accessors, which hide like any method.
     [Theory]
     [InlineData("Shadowing", "WithNew", "used_by",
-        "2 users of " + Hiding +"Shadowing.WithNew() [declared]:\n" +
-        Hiding +"OfShadowing.AsDelegate(Shadowing)\n" +
-        Hiding +"OfShadowing.WithNew(Shadowing)")]
+        "2 users of " + Hiding + "Shadowing.WithNew() [declared]:\n" +
+        Hiding + "OfShadowing.AsDelegate(Shadowing)\n" +
+        Hiding + "OfShadowing.WithNew(Shadowing)")]
     [InlineData("Shadowing", "WithoutNew", "used_by",
-        "1 user of " + Hiding +"Shadowing.WithoutNew() [declared]:\n" +
-        Hiding +"OfShadowing.WithoutNew(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.WithoutNew() [declared]:\n" +
+        Hiding + "OfShadowing.WithoutNew(Shadowing)")]
     [InlineData("Shadowing", "OverVirtual", "used_by",
-        "1 user of " + Hiding +"Shadowing.OverVirtual() [declared]:\n" +
-        Hiding +"OfShadowing.OverVirtual(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.OverVirtual() [declared]:\n" +
+        Hiding + "OfShadowing.OverVirtual(Shadowing)")]
     [InlineData("Shadowing", "StaticOverInstance", "used_by",
-        "1 user of " + Hiding +"Shadowing.StaticOverInstance() [declared]:\n" +
-        Hiding +"OfShadowing.StaticOverInstance()")]
+        "1 user of " + Hiding + "Shadowing.StaticOverInstance() [declared]:\n" +
+        Hiding + "OfShadowing.StaticOverInstance()")]
     [InlineData("Shadowing", "Internal", "used_by",
-        "1 user of " + Hiding +"Shadowing.Internal() [declared]:\n" +
-        Hiding +"OfShadowing.Internal(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.Internal() [declared]:\n" +
+        Hiding + "OfShadowing.Internal(Shadowing)")]
     [InlineData("Shadowing", "Level", "used_by",
-        "2 users of " + Hiding +"Shadowing.Level [declared] (via get_Level, set_Level, the backing field):\n" +
-        Hiding +"OfShadowing.ReadLevel(Shadowing)\n" +
-        Hiding +"OfShadowing.SetLevel(Shadowing)")]
+        "2 users of " + Hiding + "Shadowing.Level [declared] (via get_Level, set_Level, the backing field):\n" +
+        Hiding + "OfShadowing.ReadLevel(Shadowing)\n" +
+        Hiding + "OfShadowing.SetLevel(Shadowing)")]
     [InlineData("Shadowing", "Level", "read_by",
-        "1 reader of " + Hiding +"Shadowing.Level [declared] (via get_Level, the backing field):\n" +
-        Hiding +"OfShadowing.ReadLevel(Shadowing)")]
+        "1 reader of " + Hiding + "Shadowing.Level [declared] (via get_Level, the backing field):\n" +
+        Hiding + "OfShadowing.ReadLevel(Shadowing)")]
     [InlineData("Shadowing", "Level", "assigned_by",
-        "1 writer of " + Hiding +"Shadowing.Level [declared] (via set_Level, the backing field):\n" +
-        Hiding +"OfShadowing.SetLevel(Shadowing)")]
+        "1 writer of " + Hiding + "Shadowing.Level [declared] (via set_Level, the backing field):\n" +
+        Hiding + "OfShadowing.SetLevel(Shadowing)")]
     [InlineData("Shadowing", "set_Level", "used_by",
-        "1 user of " + Hiding +"Shadowing.set_Level(int) [declared]:\n" +
-        Hiding +"OfShadowing.SetLevel(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.set_Level(int) [declared]:\n" +
+        Hiding + "OfShadowing.SetLevel(Shadowing)")]
     [InlineData("Shadowing", "Changed", "used_by",
-        "2 users of " + Hiding +"Shadowing.Changed [declared] (via add_Changed, remove_Changed, the subscriber list):\n" +
-        Hiding +"OfShadowing.Subscribe(Shadowing)\n" +
-        Hiding +"OfShadowing.Unsubscribe(Shadowing)")]
+        "2 users of " + Hiding + "Shadowing.Changed [declared] (via add_Changed, remove_Changed, the subscriber list):\n" +
+        Hiding + "OfShadowing.Subscribe(Shadowing)\n" +
+        Hiding + "OfShadowing.Unsubscribe(Shadowing)")]
     [InlineData("Shadowing", "add_Changed", "used_by",
-        "1 user of " + Hiding +"Shadowing.add_Changed(EventHandler) [declared]:\n" +
-        Hiding +"OfShadowing.Subscribe(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.add_Changed(EventHandler) [declared]:\n" +
+        Hiding + "OfShadowing.Subscribe(Shadowing)")]
     [InlineData("Shadowing", "Item", "used_by",
-        "2 users of " + Hiding +"Shadowing.Item[int] [declared] (via get_Item, set_Item):\n" +
-        Hiding +"OfShadowing.ReadIndex(Shadowing)\n" +
-        Hiding +"OfShadowing.SetIndex(Shadowing)")]
+        "2 users of " + Hiding + "Shadowing.Item[int] [declared] (via get_Item, set_Item):\n" +
+        Hiding + "OfShadowing.ReadIndex(Shadowing)\n" +
+        Hiding + "OfShadowing.SetIndex(Shadowing)")]
     [InlineData("Shadowing", "get_Item", "used_by",
-        "1 user of " + Hiding +"Shadowing.get_Item(int) [declared]:\n" +
-        Hiding +"OfShadowing.ReadIndex(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.get_Item(int) [declared]:\n" +
+        Hiding + "OfShadowing.ReadIndex(Shadowing)")]
     // Bin<int>.Put is named through a reference, as every member of a generic type's instance.
     [InlineData("IntBin", "Put", "used_by",
-        "1 user of " + Hiding +"IntBin.Put(int) [declared]:\n" +
-        Hiding +"OfShadowing.Put(IntBin)")]
+        "1 user of " + Hiding + "IntBin.Put(int) [declared]:\n" +
+        Hiding + "OfShadowing.Put(IntBin)")]
     // Starter's WithNew implements IStarter's as well; a call through the interface names the
     // interface's member, which the last line points to.
     [InlineData("Starter", "WithNew", "used_by",
-        "1 user of " + Hiding +"Starter.WithNew() [declared]:\n" +
-        Hiding +"OfShadowing.OnStarter(Starter)\n" +
+        "1 user of " + Hiding + "Starter.WithNew() [declared]:\n" +
+        Hiding + "OfShadowing.OnStarter(Starter)\n" +
         "Implementation: code can call " + Hiding + "IStarter.WithNew() instead; ask about that member for its uses.")]
     public async Task UsageOfAMemberThatHidesABaseClassMember_ListsNoCodeThatUsesOnlyTheHiddenMember(
         string typeName, string memberName, string kind, string expected)
@@ -89,20 +89,20 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
     // another parameter list, a base class member that is private, and a constructor.
     [Theory]
     [InlineData("AsNewVirtual",
-        "1 user of " + Hiding +"Shadowing.AsNewVirtual() [declared]:\n" +
-        Hiding +"OfShadowing.AsNewVirtual(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.AsNewVirtual() [declared]:\n" +
+        Hiding + "OfShadowing.AsNewVirtual(Shadowing)")]
     [InlineData("StaticOverStatic",
-        "1 user of " + Hiding +"Shadowing.StaticOverStatic() [declared]:\n" +
-        Hiding +"OfShadowing.StaticOverStatic()")]
+        "1 user of " + Hiding + "Shadowing.StaticOverStatic() [declared]:\n" +
+        Hiding + "OfShadowing.StaticOverStatic()")]
     [InlineData("OtherParameters",
-        "1 user of " + Hiding +"Shadowing.OtherParameters(string) [declared]:\n" +
-        Hiding +"OfShadowing.OtherParameters(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.OtherParameters(string) [declared]:\n" +
+        Hiding + "OfShadowing.OtherParameters(Shadowing)")]
     [InlineData("Private",
-        "1 user of " + Hiding +"Shadowing.Private() [declared]:\n" +
-        Hiding +"OfShadowing.Private(Shadowing)")]
+        "1 user of " + Hiding + "Shadowing.Private() [declared]:\n" +
+        Hiding + "OfShadowing.Private(Shadowing)")]
     [InlineData("Shadowing",
-        "1 user of " + Hiding +"Shadowing..ctor(int) [declared]:\n" +
-        Hiding +"OfShadowing.Create()")]
+        "1 user of " + Hiding + "Shadowing..ctor(int) [declared]:\n" +
+        Hiding + "OfShadowing.Create()")]
     public async Task UsedBy_OnAMemberNamedLikeABaseClassMember_ListsItsOwnUsers(string memberName, string expected)
     {
         Assert.Equal(expected, await Analyze("Shadowing", memberName, "used_by"));
@@ -112,20 +112,20 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
     // method group, which is no call and still names the method.
     [Theory]
     [InlineData("Shadowed", "WithNew", "used_by",
-        "3 users of " + Hiding +"Shadowed.WithNew() [declared]:\n" +
-        Hiding +"OfShadowed.AsDelegate(Shadowed)\n" +
-        Hiding +"OfShadowed.ThroughShadowing(Shadowing)\n" +
-        Hiding +"OfShadowed.WithNew(Shadowed)")]
+        "3 users of " + Hiding + "Shadowed.WithNew() [declared]:\n" +
+        Hiding + "OfShadowed.AsDelegate(Shadowed)\n" +
+        Hiding + "OfShadowed.ThroughShadowing(Shadowing)\n" +
+        Hiding + "OfShadowed.WithNew(Shadowed)")]
     [InlineData("Shadowed", "Level", "used_by",
-        "2 users of " + Hiding +"Shadowed.Level [declared] (via get_Level, set_Level, the backing field):\n" +
-        Hiding +"OfShadowed.ReadLevel(Shadowed)\n" +
-        Hiding +"OfShadowed.SetLevel(Shadowed)")]
+        "2 users of " + Hiding + "Shadowed.Level [declared] (via get_Level, set_Level, the backing field):\n" +
+        Hiding + "OfShadowed.ReadLevel(Shadowed)\n" +
+        Hiding + "OfShadowed.SetLevel(Shadowed)")]
     [InlineData("Bin<>", "Put", "used_by",
-        "1 user of " + Hiding +"Bin<>.Put(T) [declared]:\n" +
-        Hiding +"OfShadowed.Put(Bin<int>)")]
+        "1 user of " + Hiding + "Bin<>.Put(T) [declared]:\n" +
+        Hiding + "OfShadowed.Put(Bin<int>)")]
     [InlineData("IStarter", "WithNew", "used_by",
-        "1 user of " + Hiding +"IStarter.WithNew() [declared]:\n" +
-        Hiding +"OfShadowing.ThroughInterface(IStarter)")]
+        "1 user of " + Hiding + "IStarter.WithNew() [declared]:\n" +
+        Hiding + "OfShadowing.ThroughInterface(IStarter)")]
     public async Task UsageOfAHiddenMember_ListsTheCodeThatNamesIt(
         string typeName, string memberName, string kind, string expected)
     {
@@ -135,15 +135,15 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
     // The list of calls names the same code as the list of users, less the method group.
     [Theory]
     [InlineData("Shadowing", "WithNew",
-        "1 call to " + Hiding +"Shadowing.WithNew():\n" +
-        Hiding +"OfShadowing.WithNew(Shadowing)\n  shadowing.WithNew()")]
+        "1 call to " + Hiding + "Shadowing.WithNew():\n" +
+        Hiding + "OfShadowing.WithNew(Shadowing)\n  shadowing.WithNew()")]
     [InlineData("Shadowed", "WithNew",
-        "2 calls to " + Hiding +"Shadowed.WithNew():\n" +
-        Hiding +"OfShadowed.ThroughShadowing(Shadowing)\n  ((Shadowed)shadowing).WithNew()\n" +
-        Hiding +"OfShadowed.WithNew(Shadowed)\n  shadowed.WithNew()")]
+        "2 calls to " + Hiding + "Shadowed.WithNew():\n" +
+        Hiding + "OfShadowed.ThroughShadowing(Shadowing)\n  ((Shadowed)shadowing).WithNew()\n" +
+        Hiding + "OfShadowed.WithNew(Shadowed)\n  shadowed.WithNew()")]
     [InlineData("Shadowing", "set_Level",
-        "1 call to " + Hiding +"Shadowing.set_Level(int):\n" +
-        Hiding +"OfShadowing.SetLevel(Shadowing)\n  shadowing.Level = 1")]
+        "1 call to " + Hiding + "Shadowing.set_Level(int):\n" +
+        Hiding + "OfShadowing.SetLevel(Shadowing)\n  shadowing.Level = 1")]
     public async Task CallSites_OnAMemberThatHidesOrIsHidden_ListsTheCallsThatNameIt(
         string typeName, string memberName, string expected)
     {
@@ -198,7 +198,7 @@ public sealed class MethodUserTests : IClassFixture<ILensServerFixture>
         CallToolText("analyze", new()
         {
             ["assembly"] = FixturePath("CallShapes.dll"),
-            ["type_name"] = Hiding +typeName,
+            ["type_name"] = Hiding + typeName,
             ["member_name"] = memberName,
             ["kind"] = kind,
         });

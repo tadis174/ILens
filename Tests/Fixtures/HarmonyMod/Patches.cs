@@ -145,7 +145,7 @@ namespace HarmonyMod
     }
 
     // Pattern 3d: constructor target with a generic param type — exercises the
-    // reflection-name un-mangling in LenientAttributeReader.NormalizeTypeName.
+    // reading of the reflection name the attribute's bytes hold, List`1[[System.Int32, ...]].
     [HarmonyPatch(typeof(TargetA), MethodType.Constructor, new Type[] { typeof(List<int>) })]
     static class GenericConstructorPatch
     {
@@ -1947,6 +1947,130 @@ namespace HarmonyMod
 
     [HarmonyPatch(typeof(TargetP), MethodType.Constructor, new[] { typeof(TargetO<int>.Slot<string>) })]
     static class GenericNestedConstructorPatch
+    {
+        static void Prefix() { }
+    }
+
+    // Pattern 63: the overloads without MethodType, whose arguments the scan reads in ILSpy's type
+    // system, naming a class nested in a framework class as the target, in a generic class with type
+    // arguments and in a class without them, and as a parameter type. Each reads as in pattern 62,
+    // with its namespace and the classes around it.
+    [HarmonyPatch(typeof(Dictionary<int, string>.KeyCollection), "CopyTo")]
+    static class FrameworkNestedPatch
+    {
+        static void Prefix() { }
+    }
+
+    [HarmonyPatch(typeof(System.Collections.Specialized.NameObjectCollectionBase.KeysCollection), "Get")]
+    static class FrameworkNestedInPlainClassPatch
+    {
+        static void Prefix() { }
+    }
+
+    [HarmonyPatch(typeof(TargetP), "Take", new[] { typeof(Dictionary<int, string>.Enumerator) })]
+    static class NestedParameterPatch
+    {
+        static void Prefix() { }
+    }
+
+    // Pattern 64: a parameter passed by reference, named through a patch attribute's argument kinds,
+    // through a lambda Harmony reads, and as text. Ref and Out read ref T, since Harmony makes both
+    // with MakeByRefType, and Pointer reads T*; a lambda's method carries its declaration's keyword.
+    [HarmonyPatch(typeof(int), "TryParse", new[] { typeof(string), typeof(int) }, new[] { ArgumentType.Normal, ArgumentType.Out })]
+    static class OutKindPatch
+    {
+        static void Postfix() { }
+    }
+
+    [HarmonyPatch(typeof(System.Threading.Interlocked), "Increment", new[] { typeof(int) }, new[] { ArgumentType.Ref })]
+    static class RefKindPatch
+    {
+        static void Prefix() { }
+    }
+
+    [HarmonyPatch(typeof(Buffer), "MemoryCopy", new[] { typeof(void), typeof(void), typeof(long), typeof(long) },
+        new[] { ArgumentType.Pointer, ArgumentType.Pointer, ArgumentType.Normal, ArgumentType.Normal })]
+    static class PointerKindPatch
+    {
+        static void Prefix() { }
+    }
+
+    static class ByReferenceRoutes
+    {
+        static int counter;
+
+        static void Use()
+        {
+            int parsed = 0;
+            SymbolExtensions.GetMethodInfo(() => int.TryParse("1", out parsed));
+            SymbolExtensions.GetMethodInfo(() => System.Threading.Interlocked.Exchange(ref counter, 1));
+            AccessTools.Method(typeof(System.Threading.Interlocked), "Decrement", new[] { Type.GetType("System.Int32&") });
+            // A generic type's name holds commas between its type arguments, before the '&'.
+            AccessTools.Method(typeof(System.Threading.Interlocked), "Exchange",
+                new[] { Type.GetType("System.Collections.Generic.Dictionary`2[System.String,System.Int32]&"), typeof(Dictionary<string, int>) });
+        }
+    }
+
+    // Pattern 65: Harmony 2.4's inner patch types, by their names, which patch one call inside the
+    // target. 2.4 has no attribute that names the call, so the line beside each reads '?'.
+    [HarmonyPatch(typeof(System.IO.Path), "GetFullPath", new[] { typeof(string) })]
+    static class InnerByName
+    {
+        static void Prefix() { }
+        static void InnerPrefix() { }
+        static void InnerPostfix() { }
+    }
+
+    // Pattern 66: lists of parameter types with entries chosen by a condition. One such entry gives
+    // a line for each of its types; where two entries have alternatives, each reads '?', since
+    // which goes with which is not known.
+    static class ConditionalParameterTypes
+    {
+        static void Use(bool wide)
+        {
+            AccessTools.Method(typeof(Convert), "ToString", new[] { typeof(string), wide ? typeof(long) : typeof(int) });
+            var types = new[] { wide ? typeof(long) : typeof(int), wide ? typeof(double) : typeof(float) };
+            typeof(Math).GetMethod("Max", types);
+        }
+    }
+
+    // A class whose constructor takes a list of two-dimensional arrays, which only pattern 67 reaches.
+    public class TargetQ
+    {
+        public TargetQ(List<int[,]> grids) { }
+    }
+
+    // Pattern 67: reflection names the scan cannot look into, read by the runtime's grammar: classes
+    // the compiler generates, named with '+', a name whose '<' opens no type arguments, a
+    // two-dimensional array among a type's type arguments, as text and as a typeof an attribute's
+    // bytes hold, and a class AccessTools.Inner finds in a generic class with type arguments, which
+    // the runtime gives as the nested class's definition. Each reads as ILens writes such a type
+    // elsewhere, and the stray '<' as the text writes it. So do the texts that name no class: one
+    // the grammar refuses, ending in a comma, two whose type arguments the count in the class's
+    // name does not account for, one more and one fewer, and one that C# writes with a comma
+    // between its type arguments.
+    static class GeneratedNameLookups
+    {
+        static void GridText() { }
+
+        public static void Apply(Harmony harmony)
+        {
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Box+<>c"), "Run");
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Box+<Run>d__5"), "MoveNext");
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Foo<"), "Run");
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Gap,"), "Run");
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Box`1[[System.Int32],[System.String]]"), "Run");
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Pair`2[[System.Int32]]"), "Run");
+            AccessTools.Method(AccessTools.TypeByName("Elsewhere.Pair<int, string>"), "Run");
+            AccessTools.Method(AccessTools.Inner(AccessTools.TypeByName("Elsewhere.Box`1[[System.Int32, mscorlib]]"), "Lid"), "Close");
+            harmony.Patch(AccessTools.Constructor(typeof(TargetQ), new[] { AccessTools.TypeByName(
+                    "System.Collections.Generic.List`1[[System.Int32[,], mscorlib]]") }),
+                prefix: new HarmonyMethod(typeof(GeneratedNameLookups), nameof(GridText)));
+        }
+    }
+
+    [HarmonyPatch(typeof(TargetQ), MethodType.Constructor, new[] { typeof(List<int[,]>) })]
+    static class GridArgumentConstructorPatch
     {
         static void Prefix() { }
     }

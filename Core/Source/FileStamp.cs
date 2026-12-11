@@ -74,8 +74,8 @@ public sealed class ReferenceStamps : IEquatable<ReferenceStamps>
     /// <summary>The set of <paramref name="files"/>, the first of each path where one is named twice.</summary>
     public ReferenceStamps(IEnumerable<(string Path, FileStamp? Stamp)> files) =>
         _files = files
-            .DistinctBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
+            .DistinctBy(file => file.Path, PathGuard.PathComparer)
+            .OrderBy(file => file.Path, PathGuard.PathComparer)
             .ToArray();
 
     /// <summary>
@@ -96,7 +96,7 @@ public sealed class ReferenceStamps : IEquatable<ReferenceStamps>
         other is not null
         && _files.Length == other._files.Length
         && _files.Zip(other._files).All(pair =>
-            string.Equals(pair.First.Path, pair.Second.Path, StringComparison.OrdinalIgnoreCase)
+            string.Equals(pair.First.Path, pair.Second.Path, PathGuard.PathComparison)
             && pair.First.Stamp == pair.Second.Stamp);
 
     public override bool Equals(object obj) => Equals(obj as ReferenceStamps);
@@ -106,7 +106,7 @@ public sealed class ReferenceStamps : IEquatable<ReferenceStamps>
         var hash = new HashCode();
         foreach (var (path, stamp) in _files)
         {
-            hash.Add(path, StringComparer.OrdinalIgnoreCase);
+            hash.Add(path, PathGuard.PathComparer);
             hash.Add(stamp);
         }
         return hash.ToHashCode();

@@ -588,7 +588,7 @@ internal sealed class HarmonyValueReader
             case TypeOfExpression typeOf:
                 return [TypeOf(typeOf.GetResolveResult() is TypeOfResolveResult resolved
                     ? resolved.ReferencedType
-                    : typeOf.Type.GetResolveResult().Type) ?? Unknown];
+                    : typeOf.Type.GetResolveResult().Type, frame.Member.Compilation) ?? Unknown];
             case ConditionalExpression conditional:
                 return Read(conditional.TrueExpression, frame).Concat(Read(conditional.FalseExpression, frame));
             case BinaryOperatorExpression { Operator: BinaryOperatorType.NullCoalescing } coalescing:
@@ -602,7 +602,7 @@ internal sealed class HarmonyValueReader
             case ObjectCreateExpression creation:
                 return ReadCreation(creation, frame);
             case ArrayCreateExpression array:
-                return [ReadArray(array, frame)];
+                return ReadArray(array, frame);
             case IndexerExpression { Arguments.Count: 1 } indexer when Unparenthesized(indexer.Arguments.Single()) is PrimitiveExpression { Value: int index }:
                 return Read(indexer.Target, frame)
                     .Select(value => value is ListValue list && index >= 0 && index < list.Elements.Count ? list.Elements[index] : Unknown);
@@ -611,8 +611,33 @@ internal sealed class HarmonyValueReader
         }
     }
 
-    private static TypeValue TypeOf(IType type) =>
-        type is null or SpecialType ? null : new TypeValue(ReferenceFormatter.FormatTypeName(type), type);
+    /// <summary>
+    /// A type as a value; null for a special type, such as one the decompiler could not resolve. A
+    /// native-sized integer reads as the class it stands for, System.IntPtr or System.UIntPtr from
+    /// <paramref name="compilation"/>, a type system of the assembly the code was read from, since
+    /// the decompiler writes those classes as the special types nint and nuint, which have no
+    /// definition, all through an assembly built for .NET 7 or later and as the classes in a build
+    /// for an older framework. A lookup so reads alike in either build: nint as a parameter type and
+    /// a type argument, System.IntPtr as a class. One inside an array or a pointer keeps its special
+    /// type, so such a class reads nint[] where a build for an older framework reads
+    /// System.IntPtr[]: ILSpy builds an array only of parts of one type system, and the caller's
+    /// need not be the one the decompiled code's types belong to.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: DecompilerTypeSystem keeps
+    /// TypeSystemOptions.NativeIntegersWithoutAttribute only for an assembly built for .NET 7 or
+    /// later; ModernUser's NativeLookups in the Harmony tests shows it.
+    /// </remarks>
+    private static TypeValue TypeOf(IType type, ICompilation compilation)
+    {
+        type = type?.Kind switch
+        {
+            TypeKind.NInt => compilation.FindType(KnownTypeCode.IntPtr),
+            TypeKind.NUInt => compilation.FindType(KnownTypeCode.UIntPtr),
+            _ => type,
+        };
+        return type is null or SpecialType ? null : new TypeValue(ReferenceFormatter.FormatTypeName(type), type);
+    }
 
     /// <summary>A constant that is a bool or an integer, the integer as a long; null for any other value.</summary>
     private static ConstantValue Constant(object value) => value switch
@@ -1087,7 +1112,7 @@ internal sealed class HarmonyValueReader
             case ("System.Reflection.Assembly", "GetType") when !method.IsStatic:
                 return Texts(arguments.ElementAtOrDefault(0), frame).Select(TextType);
             case ("System.Object", "GetType") when receiver is null or ThisReferenceExpression:
-                return [TypeOf(frame.Member.DeclaringTypeDefinition) ?? Unknown];
+                return [TypeOf(frame.Member.DeclaringTypeDefinition, frame.Member.Compilation) ?? Unknown];
             case ("System.Type", "MakeByRefType"):
                 return Read(receiver, frame)
                     .Select(value => value is TypeValue type ? new ByReferenceValue(type) { Origins = type.Origins } : Unknown);
@@ -1518,7 +1543,7 @@ internal sealed class HarmonyValueReader
         else if (typeAt >= 0)
             named = Pairs(Types(arguments.ElementAtOrDefault(typeAt), frame), names);
         else if (names is null)
-            named = [(ObjectType(arguments.ElementAtOrDefault(0)), null)];
+            named = [(ObjectType(arguments.ElementAtOrDefault(0), method.Compilation), null)];
         else
         {
             named = names
@@ -1776,12 +1801,14 @@ internal sealed class HarmonyValueReader
 
     /// <summary>
     /// The method a lambda names, see <see cref="LambdaMethod"/>, pinned to that overload's
-    /// parameter types, and for a generic method with the type arguments the lambda makes it for.
+    /// parameter types with the keyword each is passed by, so that a line names the overload that
+    /// takes ref int apart from the one that takes int, and for a generic method with the type
+    /// arguments the lambda makes it for.
     /// </summary>
     private static Value CalledMethod(Expression lambda) =>
-        LambdaMethod(lambda) is { } called && TypeOf(called.DeclaringType) is { } type
+        LambdaMethod(lambda) is { } called && TypeOf(called.DeclaringType, called.Compilation) is { } type
             ? new MethodValue(type, called.Name, (called.MemberDefinition as IMethod ?? called).Parameters
-                .Select(parameter => ReferenceFormatter.FormatTypeRef(parameter.Type)).ToList())
+                .Select(parameter => ReferenceFormatter.FormatParameterType(parameter)).ToList())
             {
                 TypeArguments = called.TypeParameters.Count > 0
                     ? called.TypeArguments.Select(ReferenceFormatter.FormatTypeRef).ToList()
@@ -1848,7 +1875,7 @@ internal sealed class HarmonyValueReader
             InvocationExpression construction when IsFactory(construction, "Lambda") => ConstructedField(construction.Arguments.FirstOrDefault()),
             _ => null,
         };
-        return field is not null && TypeOf(field.DeclaringType) is { } type ? (type.Name, field.Name) : null;
+        return field is not null && TypeOf(field.DeclaringType, field.Compilation) is { } type ? (type.Name, field.Name) : null;
     }
 
     /// <summary>The field of an expression tree's Expression.Field, past Expression.Convert and ConvertChecked.</summary>
@@ -1926,7 +1953,7 @@ internal sealed class HarmonyValueReader
             return [TraverseValue.Over(TypeArgumentType(method, invocation))];
         if (definition.Parameters.FirstOrDefault()?.Type.ReflectionName == "System.Type")
             return Types(argument, frame).Select(type => TraverseValue.Over(type as TypeValue));
-        return [TraverseValue.Over(ObjectType(argument))];
+        return [TraverseValue.Over(ObjectType(argument, method.Compilation))];
     }
 
     /// <summary>The first type argument of a generic call, as resolved or else as written; '?' where none is known.</summary>
@@ -1938,18 +1965,20 @@ internal sealed class HarmonyValueReader
         var argument = method.TypeArguments.FirstOrDefault();
         if (argument is null or ITypeParameter)
             argument = (invocation.Target as MemberReferenceExpression)?.TypeArguments.FirstOrDefault()?.GetResolveResult().Type;
-        return TypeOf(argument);
+        return TypeOf(argument, method.Compilation);
     }
 
     /// <summary>
     /// The class the decompiler gives an object, past the casts to object that open it. The decompiler
     /// writes <c>x as T</c> as <c>(x is T) ? x : null</c> when it cannot load T's assembly, which is of
-    /// x's type, so that form is read as T. '?' for an object typed as object.
+    /// x's type, so that form is read as T. '?' for an object typed as object. <paramref name="compilation"/>
+    /// is the type system the code was read in.
     /// </summary>
-    public static string ObjectClass(Expression expression) => ObjectType(expression)?.Name ?? "?";
+    public static string ObjectClass(Expression expression, ICompilation compilation) =>
+        ObjectType(expression, compilation)?.Name ?? "?";
 
     /// <summary>The class <see cref="ObjectClass"/> names, as a value; null for an object typed as object.</summary>
-    private static TypeValue ObjectType(Expression expression)
+    private static TypeValue ObjectType(Expression expression, ICompilation compilation)
     {
         while (true)
         {
@@ -1965,7 +1994,7 @@ internal sealed class HarmonyValueReader
                    && test.Expression.IsMatch(conditional.TrueExpression)
             ? test.Type.GetResolveResult().Type
             : expression?.GetResolveResult().Type;
-        return type is null || type.IsKnownType(KnownTypeCode.Object) ? null : TypeOf(type);
+        return type is null || type.IsKnownType(KnownTypeCode.Object) ? null : TypeOf(type, compilation);
     }
 
     // --- Creations ----------------------------------------------------------------------------
@@ -2006,17 +2035,35 @@ internal sealed class HarmonyValueReader
     };
 
     private static Value MethodGroup(Expression expression) =>
-        expression.GetSymbol() is IMethod method && TypeOf(method.DeclaringType) is { } type
+        expression.GetSymbol() is IMethod method && TypeOf(method.DeclaringType, method.Compilation) is { } type
             ? new MethodValue(type, method.Name, null)
             : Unknown;
 
-    private Value ReadArray(ArrayCreateExpression array, Frame frame)
+    /// <summary>
+    /// The lists an array may hold. Where one element has several values, such as typeof(int) or
+    /// typeof(long) by a condition, the array is one list for each of them, since each names an
+    /// overload the code may look up; where two or more elements have several, each of those
+    /// elements is unknown, since which goes with which is not known. An array of length 0 written
+    /// without its elements is an empty list, and any other array without its elements unknown.
+    /// </summary>
+    private IReadOnlyList<Value> ReadArray(ArrayCreateExpression array, Frame frame)
     {
-        if (array.Initializer is not null)
-            return new ListValue(array.Initializer.Elements.SelectMany(element => Read(element, frame)).ToList());
-        return array.Arguments.Count == 1 && Unparenthesized(array.Arguments.Single()) is PrimitiveExpression { Value: 0 }
-            ? EmptyList
-            : Unknown;
+        if (array.Initializer is null)
+            return [array.Arguments.Count == 1 && Unparenthesized(array.Arguments.Single()) is PrimitiveExpression { Value: 0 }
+                ? EmptyList
+                : Unknown];
+        var elements = array.Initializer.Elements.Select(element => Read(element, frame).Distinct().ToList()).ToList();
+        var several = elements.FindAll(values => values.Count > 1);
+        if (several.Count == 1)
+        {
+            var at = elements.IndexOf(several[0]);
+            return several[0]
+                .Select(value => (Value)new ListValue([.. elements.Select((values, i) => i == at ? value : Single(values))]))
+                .ToList();
+        }
+        return [new ListValue([.. elements.Select(Single)])];
+
+        static Value Single(List<Value> values) => values is [var only] ? only : Unknown;
     }
 
     // --- Types and text -----------------------------------------------------------------------
@@ -2038,8 +2085,42 @@ internal sealed class HarmonyValueReader
     /// </summary>
     private Value TextType(Value text) =>
         text is not TextValue { Text: var name } ? Unknown
-            : ClassNamedAs(name) is { } found ? TypeOf(found)
+            : ByReferenceElement(name) is { } element
+                ? TextType(new TextValue(element)) is TypeValue type ? new ByReferenceValue(type) { Origins = text.Origins } : Unknown
+            : ClassNamedAs(name) is { } found ? TypeOf(found, found.Compilation)
             : new TypeValue(HarmonyDependencyScanner.TextTypeName(name), null) { Text = name };
+
+    /// <summary>
+    /// The name of the type a by-reference type's name is made from, <c>System.Int32</c> for
+    /// <c>System.Int32&amp;</c>, with any assembly qualifier kept after it, as Type.GetType and
+    /// AccessTools.TypeByName read such a name; null for any other name. The qualifier begins at the
+    /// first comma outside the brackets of type arguments, which hold commas of their own.
+    /// </summary>
+    private static string ByReferenceElement(string name)
+    {
+        var comma = QualifierStart(name);
+        var bare = (comma < 0 ? name : name[..comma]).TrimEnd();
+        return bare.EndsWith('&') ? bare[..^1] + (comma < 0 ? "" : name[comma..]) : null;
+    }
+
+    /// <summary>
+    /// The index of the comma that begins a reflection name's assembly qualifier, the first outside
+    /// the brackets of type arguments, whose own qualifiers and separators hold commas; -1 for a
+    /// name without one.
+    /// </summary>
+    private static int QualifierStart(string name)
+    {
+        var depth = 0;
+        for (var i = 0; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (c == '[') depth++;
+            else if (c == ']') depth--;
+            else if (c == ',' && depth == 0)
+                return i;
+        }
+        return -1;
+    }
 
     /// <summary>
     /// The class a reflection name names, <c>Shop.Outer+Part</c>, where one assembly the scan
@@ -2065,8 +2146,11 @@ internal sealed class HarmonyValueReader
     /// A class nested in another by its name, as AccessTools.Inner and Type.GetNestedType find it.
     /// Where the scan cannot look into the outer class, which it did not find from the text naming
     /// it, or whose library it did not load, or which lacks the nested class in the version loaded,
-    /// the nested class keeps a reflection name built from the outer class's, so that it reads as
-    /// a parameter type; none where that name carries type arguments or an array.
+    /// the nested class keeps a reflection name built from the outer class's generic definition,
+    /// <c>Shop.Box`1+Lid</c>, also where the code asks a construction such as Box&lt;int&gt;, since
+    /// GetNestedType gives the nested class's definition there, so that it reads as a parameter
+    /// type too. An outer type that is no class, such as an array, gives the nested class no
+    /// reflection name.
     /// </summary>
     private static Value Nested(Value outer, Value name)
     {
@@ -2074,12 +2158,16 @@ internal sealed class HarmonyValueReader
             return Unknown;
         var nested = type.Type?.GetDefinition()?.NestedTypes.FirstOrDefault(candidate => candidate.Name == nestedName);
         if (nested is not null)
-            return TypeOf(nested);
-        var outerName = (type.Text ?? type.Type?.ReflectionName)?.Split(',')[0].Trim();
-        return new TypeValue($"{type.Name}.{nestedName}", null)
+            return TypeOf(nested, nested.Compilation);
+        var definition = (type.Type ?? HarmonyDependencyScanner.ReflectionType(type.Text)) switch
         {
-            Text = outerName is null || outerName.IndexOfAny(['[', ']']) >= 0 ? null : $"{outerName}+{nestedName}",
+            ParameterizedType constructed => constructed.GenericType,
+            var other => other,
         };
+        if (definition is not ITypeDefinitionOrUnknown)
+            return new TypeValue($"{type.Name}.{nestedName}", null);
+        var text = $"{definition.ReflectionName}+{nestedName}";
+        return new TypeValue(HarmonyDependencyScanner.TextTypeName(text), null) { Text = text };
     }
 
     /// <summary>

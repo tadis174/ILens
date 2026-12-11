@@ -33,6 +33,8 @@ public static class ReferenceFormatter
             IEvent evt => $"{FormatTypeName(evt.DeclaringType, full)}.{evt.Name}",
             IType type => FormatTypeName(type, full),
             MethodUseScanner.UnresolvedType type => FormatTypeName(type.FullName),
+            MethodUseScanner.UnreadMember member =>
+                $"{FormatTypeName(member.DeclaringType)}.{member.Name}{(member.IsMethod ? "(?)" : "")}",
             MethodUseScanner.CompilerUse use => FormatSymbol(use.Symbol, full),
             GlobalAttributeTarget target => $"{target.Keyword} {target.Name}",
             IEntity entity => entity.FullName,
@@ -730,7 +732,7 @@ public static class ReferenceFormatter
     /// </summary>
     public static string FormatResolvedSignature(IMethod method, ITypeDefinition askedType, bool full = false) =>
         FormatResolvedSignature(method,
-            FormatTypeName(method.IsExtensionMethod || askedType is null ? method.DeclaringType : askedType), full);
+            FormatTypeName(TypeWalker.IsExtension(method) || askedType is null ? method.DeclaringType : askedType), full);
 
     /// <summary>
     /// What the mark of an extension method found through a type names, as in
@@ -895,7 +897,7 @@ public static class ReferenceFormatter
     /// parameter or a <c>ref readonly</c> return, <c>IsVolatile</c> on a <c>volatile</c> field,
     /// and <c>IsExternalInit</c> on an <c>init</c> accessor's return.
     /// </summary>
-    private static bool IsKeywordModifier(IType modifier) =>
+    public static bool IsKeywordModifier(IType modifier) =>
         (modifier.Namespace, modifier.Name) is ("System.Runtime.InteropServices", "InAttribute")
             or ("System.Runtime.CompilerServices", "IsVolatile")
             or ("System.Runtime.CompilerServices", "IsExternalInit");

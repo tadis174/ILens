@@ -105,12 +105,20 @@ public sealed class SymbolResolver
     /// <summary><see cref="_extensionMethods"/> by name.</summary>
     private readonly Lazy<ILookup<string, MethodDefinitionHandle>> _extensionMethodsByName;
 
+    /// <summary>
+    /// What ends an error saying that nothing of a name was found: on a reference assembly the
+    /// sentence that such an assembly can leave it out (<see cref="AssemblyHost.NotFoundLeftOut"/>),
+    /// after a space, and nothing on any other.
+    /// </summary>
+    private readonly string _leftOut;
+
     public SymbolResolver(ICompilation typeSystem, Func<ITypeDefinition, ExternalBases> readExternalBases,
         Func<IReadOnlyList<FullTypeName>, ITypeDefinition> readExternalType,
         Func<FullTypeName, IReadOnlyList<UnreadLibrary>> unreadLibrariesOf,
         Func<ExternalTypeName, (IReadOnlyList<TypeUsageScanner.ReferencedMember>, IReadOnlyList<string>)> referencedMembersOf,
-        Func<IType, IMethod, bool> fitsExtension, Func<ICompilation> decompilerTypeSystem)
+        Func<IType, IMethod, bool> fitsExtension, Func<ICompilation> decompilerTypeSystem, string notFoundLeftOut)
     {
+        _leftOut = notFoundLeftOut is null ? "" : " " + notFoundLeftOut;
         _typeSystem = typeSystem;
         _readExternalBases = readExternalBases;
         _readExternalType = readExternalType;
@@ -274,7 +282,7 @@ public sealed class SymbolResolver
     public void RequireNamespace(string @namespace)
     {
         if (!HasNamespace(@namespace))
-            throw new ArgumentException($"Namespace not found: {@namespace}.");
+            throw new ArgumentException($"Namespace not found: {@namespace}.{_leftOut}");
     }
 
     /// <summary>
@@ -407,8 +415,8 @@ public sealed class SymbolResolver
         }
 
         return Meant(lookup, ThisAssembly) is { } meant
-            ? new($"Type not found: {typeName}. Types {meant}.")
-            : new($"Type not found: {typeName}.");
+            ? new($"Type not found: {typeName}. Types {meant}.{_leftOut}")
+            : new($"Type not found: {typeName}.{_leftOut}");
     }
 
     /// <summary>What an answer about one assembly calls it where it names types in groups.</summary>
@@ -1292,20 +1300,15 @@ public sealed class SymbolResolver
     /// in an assembly ILens does not load.
     /// <see cref="Overriding"/> says what overrides.
     /// </summary>
-    public static T SlotDeclarationOf<T>(T member) where T : class, IMember
-    {
-        var current = member.MemberDefinition;
-        while (Overriding.Overridden(current) is { } overridden)
-            current = overridden.MemberDefinition;
-        return (T)current;
-    }
+    public static T SlotDeclarationOf<T>(T member) where T : class, IMember =>
+        (T)(Overriding.OverriddenMembers(member.MemberDefinition).LastOrDefault()?.MemberDefinition ?? member.MemberDefinition);
 
     /// <summary>
     /// True for a method that introduced a virtual slot, which an override can fill: a virtual
     /// or abstract method that is no override itself.
     /// </summary>
     public static bool IntroducesSlot(IMethod method) =>
-        !Overriding.Of(method) && (method.IsVirtual || method.IsAbstract);
+        !Overriding.Of(method) && Overriding.IsVirtual(method);
 
     /// <summary>
     /// Guard for method-overload disambiguation hints: when both a parameter count and an
@@ -1353,11 +1356,12 @@ public sealed class SymbolResolver
     /// <see cref="ResolveMethod"/> for a method the type may lack, as one of two builds of an
     /// assembly may: null where ResolveMethod throws because no method satisfies the request,
     /// including a hint that matches none of the overloads and an accessor its property or event
-    /// does not have, and where the method is the one of System.Object that another assembly
-    /// defines, which every type has and neither build holds, so that a build whose type declares
-    /// no override of ToString lacks the method beside a build that declares one. Still throws
-    /// where several methods satisfy it, and, as ResolveMethod does, for one inherited from
-    /// another base class another assembly defines.
+    /// does not have, and where the method is one of a base class another assembly defines,
+    /// whose code neither build holds, so that a build whose type declares no override of
+    /// ToString lacks the method beside a build that declares one, whether the type inherits
+    /// ToString from System.Object or, as a struct does, from System.ValueType. Where neither
+    /// build declares the method, the caller's lookup through ResolveMember names the base class
+    /// and its file. Still throws where several methods satisfy the request.
     /// </summary>
     public (IMethod Method, MemberOrigin Origin)? TryResolveMethod(
         ITypeDefinition type, string methodName, MethodHint hint)
@@ -1368,9 +1372,8 @@ public sealed class SymbolResolver
         if ((TryFindMethod(type, methodName, hint, includeExplicit: true, explainAbsence: false)
                 ?? TryFindMethod(type, methodName, hint, includeExplicit: true, explainAbsence: false, unreachable: true))
             is not { } found
-            || (found.Method.DeclaringTypeDefinition is { KnownTypeCode: KnownTypeCode.Object } && IsExternal(found.Method)))
+            || IsExternal(found.Method))
             return null;
-        RequireOwn(type, found.Method, hint);
         return found;
     }
 
@@ -1568,7 +1571,7 @@ public sealed class SymbolResolver
             throw new ArgumentException(
                 $"No overload of '{methodName}' on {ReferenceFormatter.FormatTypeName(type)} matches " +
                 $"{hint.Describe()}. " +
-                $"Available: {ReferenceFormatter.FormatMethodList(named)}{UnreadClause(BasesOf(type).Unread)}.");
+                $"Available: {ReferenceFormatter.FormatMethodList(named)}{UnreadClause(BasesOf(type).Unread)}.{_leftOut}");
 
         var missingAccessor = MissingAccessorError(type, methodName, includeExplicit);
         if (missingAccessor != null)
@@ -1776,7 +1779,7 @@ public sealed class SymbolResolver
             ? null
             : new ArgumentException(
                 $"No overload of '{memberName}' through {type.Display} matches {hint.Describe()}. " +
-                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}.");
+                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}.{_leftOut}");
     }
 
     /// <summary>
@@ -1915,7 +1918,7 @@ public sealed class SymbolResolver
     /// whether that class brings what the constraints ask for.
     /// </remarks>
     public bool DoesNotFit(ITypeDefinition type, IMethod method) =>
-        method.IsExtensionMethod && TypeWalker.ExtendedType(method) is ITypeParameter
+        TypeWalker.IsExtension(method) && TypeWalker.ExtendedType(method) is ITypeParameter
         && BasesOf(type).Unread is null && !_fitsExtension(type, method);
 
     /// <summary>
@@ -1927,7 +1930,7 @@ public sealed class SymbolResolver
     /// route carries the line itself.
     /// </summary>
     public string ExtensionNotChecked(ITypeDefinition type, IMethod method) =>
-        method.IsExtensionMethod && !IsExternal(type)
+        TypeWalker.IsExtension(method) && !IsExternal(type)
         && !Levels(type).Any(level => level.Level.Equals(method.DeclaringTypeDefinition))
         && BasesOf(type).Unread is { } unread
             ? NotReadLine(unread, method.Name)
@@ -2296,11 +2299,11 @@ public sealed class SymbolResolver
     /// <see cref="TryFindMethod"/> keeps; then an extension method of the name that the decompiler's
     /// rule lets code call on the array (<see cref="AssemblyHost.FitsExtension"/>): one for the
     /// array itself, for an array its element converts to, for an interface of the array, for
-    /// System.Array or System.Object, and one whose receiver is a type parameter or an array of
-    /// one that the array fits. A static member of System.Array does not come first, since C#
-    /// discards a static method called on a value from version 7.3. With
-    /// <paramref name="methodsOnly"/>, for a question that looks for a method by name, a property
-    /// of the name does not come first either, as through a type of another assembly
+    /// System.Array or System.Object, for a span the array converts to, and one whose receiver is
+    /// a type parameter or an array of one that the array fits. A static member of System.Array
+    /// does not come first, since C# discards a static method called on a value from version 7.3.
+    /// With <paramref name="methodsOnly"/>, for a question that looks for a method by name, a
+    /// property of the name does not come first either, as through a type of another assembly
     /// (<see cref="FindExtensionThrough"/>).
     /// </summary>
     /// <remarks>
@@ -2309,9 +2312,8 @@ public sealed class SymbolResolver
     /// such as Reverse, Resize or IndexOf, and 30 that of an instance member, all of them
     /// MemoryExtensions.CopyTo beside Array.CopyTo. C# 14 also converts an array to Span&lt;T&gt;
     /// and ReadOnlySpan&lt;T&gt; for an extension method's receiver, which the decompiler's rule
-    /// does only in a type system built with first-class span conversions, and the host's is built
-    /// without them (<see cref="AssemblyHost.FitsExtension"/>), so an extension method for a span
-    /// is not found through an array.
+    /// does in the type system the check runs in (<see cref="AssemblyHost.FitsExtension"/>), so an
+    /// extension method for a span is found through an array as C# 14 binds it.
     /// </remarks>
     public ArrayLookup FindExtensionThroughArray(NamedArray array, string memberName, MethodHint hint,
         bool methodsOnly = false)
@@ -2338,12 +2340,22 @@ public sealed class SymbolResolver
     /// <summary>
     /// True where whether <paramref name="method"/> applies to <paramref name="array"/> can turn on
     /// what the array's element derives from: its receiver is an array of as many dimensions, an
-    /// interface, a type ILens knows by name alone, or names a type parameter. Any other receiver
-    /// an array converts to is System.Array or System.Object, which every array does.
+    /// interface, a type ILens knows by name alone, or names a type parameter, or it is a span an
+    /// array of one dimension converts to that names a type parameter or is a ReadOnlySpan&lt;T&gt;
+    /// whose T may be a reference type, which the element converts to by reference. Any other
+    /// receiver an array converts to is System.Array or System.Object, which every array does, or
+    /// a span that takes the element by identity alone, and an array converts to no span passed
+    /// by ref (<see cref="AssemblyHost.FitsExtension"/>).
     /// </summary>
     private static bool TurnsOnElement(NamedArray array, IMethod method) => TypeWalker.ExtendedType(method) switch
     {
         ArrayType receiver => array.Type is ArrayType asked && receiver.Dimensions == asked.Dimensions,
+        ParameterizedType receiver when IsSpan(receiver) =>
+            array.Type is ArrayType { Dimensions: 1 }
+            && ParameterPassing.Of(method.Parameters[0]) is not { ByReference: true, ReadOnly: false }
+            && (TypeWalker.NamesTypeParameter(receiver)
+                || (receiver.GenericType.ReflectionName == "System.ReadOnlySpan`1"
+                    && receiver.TypeArguments[0].IsReferenceType != false)),
         var receiver => receiver.Kind is TypeKind.Interface or TypeKind.Unknown || TypeWalker.NamesTypeParameter(receiver),
     };
 
@@ -2380,7 +2392,7 @@ public sealed class SymbolResolver
     /// the array was not read, since the rule then cannot see what that type derives from.
     /// </summary>
     public bool DoesNotFit(NamedArray array, IMethod method) =>
-        method.IsExtensionMethod && TypeWalker.NamesTypeParameter(TypeWalker.ExtendedType(method))
+        TypeWalker.IsExtension(method) && TypeWalker.NamesTypeParameter(TypeWalker.ExtendedType(method))
         && array.Unread.Count == 0 && !_fitsExtension(array.Type, method);
 
     /// <summary>
@@ -2400,41 +2412,46 @@ public sealed class SymbolResolver
             + (array.Unread.Count == 0 ? "" : $"; what {DerivesFrom(array.Unread)} was not read, since {UnreadReason(array.Unread)}");
         if (hint.IsGiven && candidates.Count > 0)
             return new($"No overload of '{memberName}' on {array.Display} matches {hint.Describe()}. " +
-                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}{unread}.");
+                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}{unread}.{_leftOut}");
         var searched = unreadCore is null
             ? "no public instance member of System.Array or System.Object and no extension method of this assembly that applies to it has that name"
             : "no extension method of this assembly that applies to it has that name";
-        return new($"Member '{memberName}' not found on {array.Display}: {searched}{unread}.");
+        return new($"Member '{memberName}' not found on {array.Display}: {searched}{unread}.{_leftOut}");
     }
 
     /// <summary>
     /// The extension methods analyze with extension_methods lists for <paramref name="array"/>:
     /// those whose receiver is exactly that array, passed by value or by reference, and those whose
-    /// receiver is an array naming a type parameter that the array fits by C#'s rule
+    /// receiver is an array naming a type parameter that the array fits, or a span the array
+    /// converts to, as C# 14 converts one for a receiver, by C#'s rule
     /// (<see cref="AssemblyHost.FitsExtension"/>). A method for an interface the array implements,
     /// for System.Array, for System.Object or for a type parameter itself is listed under that
     /// type, as for any type (<see cref="TypeWalker.ListedUnder"/>), and one for an array the
     /// element converts to under that array. With them the line that says what was not checked,
-    /// where a type in the array was not read and the rule turned a method down, or null.
+    /// where a type in the array was not read and the rule turned down a method for an array of a
+    /// type parameter, or one for a span whose fit can turn on that type
+    /// (<see cref="TurnsOnElement"/>), or null.
     /// </summary>
     public (IReadOnlyList<ISymbol> Methods, string NotChecked) ArrayExtensionMethods(NamedArray array)
     {
         var module = (MetadataModule)_typeSystem.MainModule;
         var methods = new List<ISymbol>();
         var turnedDown = false;
-        foreach (var method in ExtensionMethods.Select(handle => module.GetDefinition(handle)))
+        foreach (var method in ExtensionMethods.Select(handle => module.GetDefinition(handle)).Where(ThroughArrays))
         {
-            if (TypeWalker.ExtendedType(method) is not ArrayType receiver)
-                continue;
-            if (!TypeWalker.NamesTypeParameter(receiver))
+            var receiver = TypeWalker.ExtendedType(method);
+            if (receiver is ArrayType exact && !TypeWalker.NamesTypeParameter(exact))
             {
-                if (IdentityName(receiver) == IdentityName(array.Type))
+                if (IdentityName(exact) == IdentityName(array.Type))
                     methods.Add(method);
             }
-            else if (_fitsExtension(array.Type, method))
-                methods.Add(method);
-            else
-                turnedDown = true;
+            else if (receiver is ArrayType || IsSpan(receiver))
+            {
+                if (_fitsExtension(array.Type, method))
+                    methods.Add(method);
+                else if (receiver is ArrayType || TurnsOnElement(array, method))
+                    turnedDown = true;
+            }
         }
         return (methods, turnedDown && array.Unread.Count > 0
             ? $"Not checked: whether more extension methods apply to {array.Display} through what " +
@@ -2521,14 +2538,25 @@ public sealed class SymbolResolver
     }
 
     /// <summary>
-    /// The assembly's extension methods named <paramref name="name"/>, in the order of the types
-    /// and their methods.
+    /// The assembly's extension methods named <paramref name="name"/> that code can call through
+    /// an array, in the order of the types and their methods: all but a C# 14 extension block's
+    /// static members (<see cref="ThroughArrays"/>).
     /// </summary>
     private IEnumerable<IMethod> ExtensionMethodsNamed(string name)
     {
         var module = (MetadataModule)_typeSystem.MainModule;
-        return _extensionMethodsByName.Value[name].Select(handle => module.GetDefinition(handle));
+        return _extensionMethodsByName.Value[name].Select(handle => module.GetDefinition(handle)).Where(ThroughArrays);
     }
+
+    /// <summary>
+    /// False for the method the compiler made of a C# 14 extension block's static member, which
+    /// code calls through a type's name, and C# writes no array type there: <c>int[].Blank()</c>
+    /// is a syntax error (CS1525, measured on 2026-12-11 with SDK 10.0.404), so neither a listing
+    /// for an array nor a lookup through one takes it. Such a method also takes no receiver
+    /// parameter, which the array routes read.
+    /// </summary>
+    private static bool ThroughArrays(IMethod method) =>
+        TypeWalker.BlockMemberOf(method) is not { ExtensionMember.IsStatic: true };
 
     /// <summary>
     /// The extension methods of a name that code can call on <paramref name="array"/> by C#'s
@@ -2542,6 +2570,13 @@ public sealed class SymbolResolver
             ? methods
             : checkedNames[name] = [.. ExtensionMethodsNamed(name).Where(method => AppliesTo(array, method))];
     }
+
+    /// <summary>
+    /// True for Span&lt;T&gt; or ReadOnlySpan&lt;T&gt; of any element, as a receiver is read here,
+    /// which C# 14 converts an array to for an extension method's receiver.
+    /// </summary>
+    private static bool IsSpan(IType type) =>
+        type is ParameterizedType { GenericType.ReflectionName: "System.Span`1" or "System.ReadOnlySpan`1" };
 
     /// <summary>
     /// True where code can call <paramref name="method"/>, an extension method of this assembly, on
@@ -2836,12 +2871,12 @@ public sealed class SymbolResolver
         // A constructor is looked for on the type alone (LevelsFor).
         if (name is ".ctor" or ".cctor")
             return new ArgumentException(
-                $"{kind} '{name}' not found on {ReferenceFormatter.FormatTypeName(type)}{MeantClause(type, name)}.");
+                $"{kind} '{name}' not found on {ReferenceFormatter.FormatTypeName(type)}{MeantClause(type, name)}.{_leftOut}");
         var unread = BasesOf(type).Unread;
         var bases = unread is null ? "its base types" : "the base types ILens could load";
         return new ArgumentException(
             $"{kind} '{name}' not found on {ReferenceFormatter.FormatTypeName(type)}, {bases}, or as an extension " +
-            $"method{MeantClause(type, name)}{UnreadClause(unread)}.");
+            $"method{MeantClause(type, name)}{UnreadClause(unread)}.{_leftOut}");
     }
 
     /// <summary>
@@ -2853,7 +2888,8 @@ public sealed class SymbolResolver
     /// with an indexer decides, since an indexer there hides one further up. The type's own
     /// name, which reaches its constructors, gets <c>.cctor</c> when the only one is static. The
     /// name of a property of a C# 14 extension block gets the methods the compiler made of its
-    /// accessors (<see cref="BlockPropertyMethods"/>).
+    /// accessors, asked through the class that declares the block (<see cref="BlockPropertyMethods"/>)
+    /// and through the type the block extends, where they are found as extension methods.
     /// </summary>
     private string MeantClause(ITypeDefinition type, string name)
     {
@@ -2896,6 +2932,11 @@ public sealed class SymbolResolver
             return "; its static constructor is named '.cctor'";
         if (BlockPropertyMethods(type, name) is { Count: > 0 } methods)
             return $"; {name} is a property of an extension block: {ReferenceFormatter.FormatMethodList(methods)}";
+        // A block's property for this type, asked through the type it extends.
+        if (FindExtensionMethodsByName(type, $"get_{name}").Concat(FindExtensionMethodsByName(type, $"set_{name}"))
+                .Where(method => TypeWalker.BlockMemberOf(method) is { ExtensionMember.AccessorOwner: not null })
+                .ToList() is { Count: > 0 } blockAccessors)
+            return $"; {name} is a property of an extension block for it: {ReferenceFormatter.FormatMethodList(blockAccessors)}";
         return "";
     }
 
@@ -3120,7 +3161,9 @@ public sealed class SymbolResolver
     /// any of its supertypes (base classes, implemented interfaces, and <c>System.Object</c>), and
     /// those whose receiver is a type parameter that code can call on the target type by C#'s
     /// rule (<see cref="AssemblyHost.FitsExtension"/>), in the order of the types and their
-    /// methods.
+    /// methods; for System.String and System.Span`1 also those for the read-only span C# 14
+    /// converts the type to, unless a method for the type itself or for a type parameter bears the
+    /// name.
     /// </summary>
     private List<IMethod> FindExtensionMethodsByName(ITypeDefinition targetType, string methodName)
     {
@@ -3142,18 +3185,52 @@ public sealed class SymbolResolver
             .Concat(BasesOf(targetType).Levels.SelectMany(level => level.GetAllBaseTypes()))
             .Select(t => t.GetDefinitionOrUnknown()?.ReflectionName)
             .OfType<string>());
-        return FindExtensionMethodsByName(receiver => targetTypes.Contains(receiver.ReflectionName),
-            method => _fitsExtension(targetType, method), methodName);
+        // C# 14 converts a string and a span to a read-only span for a receiver that is not passed
+        // by ref and is no static member of an extension block. Through System.String a method for
+        // a read-only span is found where C#'s rule lets code call it on a string; through
+        // System.Span`1 one is found as a method for the span is, whatever its element, since some
+        // span converts to it.
+        Func<ITypeDefinitionOrUnknown, IMethod, bool> converts = targetType.ReflectionName switch
+        {
+            "System.String" => (receiver, method) =>
+                receiver.ReflectionName == ReadOnlySpanName && _fitsExtension(targetType, method),
+            "System.Span`1" => (receiver, method) =>
+                receiver.ReflectionName == ReadOnlySpanName
+                && TypeWalker.BlockMemberOf(method) is not { ExtensionMember.IsStatic: true }
+                && ParameterPassing.Of(method.Parameters[0]) is not { ByReference: true, ReadOnly: false },
+            _ => null,
+        };
+        var found = FindExtensionMethodsByName(receiver => targetTypes.Contains(receiver.ReflectionName),
+            method => _fitsExtension(targetType, method), methodName, converts);
+
+        // C# binds a method for the type itself, or for a type parameter the type fits, before one
+        // it reaches through that conversion, and one it reaches through the conversion before one
+        // for a base type or an interface: called on a string, Initial(ReadOnlySpan<char>) is taken
+        // over Initial(IEnumerable<char>). So the read-only span's methods are left out only where
+        // the type's own method or a type parameter's bears the name. Taken together with those as
+        // well, the read-only span's methods made a name both bear through System.Span`1 read as
+        // their overloads together, and a name without brackets a read-only span's method for char
+        // alone, in 31 of the lookups of the 47 names of CoreLib's MemoryExtensions that the span's
+        // own methods bear (measured on 2026-12-11). The case:
+        // Decompile_ThroughAString_ANameAnInterfaceMethodBears_FindsTheReadOnlySpansAsWell in
+        // ArrayExtensionTests, on ModernUser's SpanUsers.UseText.
+        if (converts is null || !found.Any(method => TypeWalker.ExtendedType(method) is ITypeParameter
+                || TypeWalker.ExtendedType(method).GetDefinitionOrUnknown()?.ReflectionName == targetType.ReflectionName))
+            return found;
+        return found.Where(method => TypeWalker.ExtendedType(method) is ITypeParameter
+            || TypeWalker.ExtendedType(method).GetDefinitionOrUnknown()?.ReflectionName != ReadOnlySpanName).ToList();
     }
+
+    private const string ReadOnlySpanName = "System.ReadOnlySpan`1";
 
     /// <summary>
     /// The assembly's extension methods named <paramref name="methodName"/> whose receiver, as
-    /// <see cref="TypeWalker.ExtendedType"/> reads it, <paramref name="receives"/> takes, or whose
-    /// receiver is a type parameter and <paramref name="fits"/> takes the method, in the order of
-    /// the types and their methods.
+    /// <see cref="TypeWalker.ExtendedType"/> reads it, <paramref name="receives"/> takes or the type
+    /// converts to (<paramref name="converts"/>), or whose receiver is a type parameter and
+    /// <paramref name="fits"/> takes the method, in the order of the types and their methods.
     /// </summary>
     private List<IMethod> FindExtensionMethodsByName(Func<ITypeDefinitionOrUnknown, bool> receives,
-        Func<IMethod, bool> fits, string methodName)
+        Func<IMethod, bool> fits, string methodName, Func<ITypeDefinitionOrUnknown, IMethod, bool> converts = null)
     {
         var module = (MetadataModule)_typeSystem.MainModule;
         var results = new List<IMethod>();
@@ -3163,7 +3240,8 @@ public sealed class SymbolResolver
             var extended = TypeWalker.ExtendedType(method);
             if (extended is ITypeParameter
                     ? fits(method)
-                    : extended.GetDefinitionOrUnknown() is { } receiver && receives(receiver))
+                    : extended.GetDefinitionOrUnknown() is { } receiver
+                      && (receives(receiver) || converts?.Invoke(receiver, method) == true))
                 results.Add(method);
         }
 
@@ -3176,7 +3254,9 @@ public sealed class SymbolResolver
     /// static method with ExtensionAttribute, whatever its class, so a Visual Basic module's and
     /// an F# class's count as a C# static class's do. That is the rule a declaration line writes
     /// <c>this</c> by, so the lookup finds every method <c>list_members</c> marks that way. A
-    /// method without parameters extends nothing and is left out.
+    /// method without parameters extends nothing and is left out, but for the method the compiler
+    /// made of a C# 14 extension block's static member, which joins with the accessors of the
+    /// block's properties (<see cref="ReadBlockMembers"/>).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -3196,18 +3276,65 @@ public sealed class SymbolResolver
     /// of the SDK's Visual Basic libraries, the first search, which reads the table among other
     /// things, took 159, 101 and 86 ms in the median of five runs on 2026-10-16, and a search
     /// after it 3, 4 and 6 ms. The table holds only the rows, so a search constructs the methods
-    /// of its name alone, as fresh objects like every other lookup's.
+    /// of its name alone, as fresh objects like every other lookup's. Reading the members of C# 14
+    /// extension blocks as well (<see cref="ReadBlockMembers"/>), which constructs each top-level
+    /// static class, took the first extension_methods question on .NET 10's
+    /// System.Private.CoreLib from 159 to 172 ms in three runs of each build alternating on
+    /// 2026-12-11, and a question after it stayed at 10 ms.
     /// </para>
     /// </remarks>
     private static IReadOnlyList<MethodDefinitionHandle> ReadExtensionMethods(MetadataModule module)
     {
         var metadata = module.MetadataFile.Metadata;
+        var blockMembers = ReadBlockMembers(module);
         return metadata.MethodDefinitions
-            .Where(handle => metadata.GetMethodDefinition(handle) is var row
-                && (row.Attributes & System.Reflection.MethodAttributes.Static) != 0
-                && row.GetCustomAttributes().Count > 0
-                && module.GetDefinition(handle) is { IsExtensionMethod: true, Parameters.Count: > 0 })
+            .Where(handle => blockMembers.Contains(handle)
+                || (metadata.GetMethodDefinition(handle) is var row
+                    && (row.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    && row.GetCustomAttributes().Count > 0
+                    && module.GetDefinition(handle) is { IsExtensionMethod: true, Parameters.Count: > 0 }))
             .ToList();
+    }
+
+    /// <summary>
+    /// The rows of the methods the compiler made of the members of the C# 14 extension blocks
+    /// <paramref name="module"/> declares that carry no ExtensionAttribute: the accessors of a
+    /// block's properties and its static members (<see cref="TypeWalker.BlockMemberOf"/>). Such
+    /// members are called through the type the block extends, <c>gauge.Doubled</c> or
+    /// <c>Gauge.Empty()</c>, so they belong in the table beside the extension methods. Only a
+    /// static class that is not nested can declare blocks.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: MetadataTypeDefinition's
+    /// ExtensionInfo is null for a class without ExtensionAttribute (HasExtensions) and for one
+    /// without blocks, and is built anew on each use in an uncached type system, as ILens's is;
+    /// GetMembersOfGroup gives a block's properties with their accessors. The case:
+    /// ExtensionMethods_ListsABlocksPropertyAccessorsAndStaticMembers in ExtensionBlockTests.
+    /// </remarks>
+    private static HashSet<MethodDefinitionHandle> ReadBlockMembers(MetadataModule module)
+    {
+        var handles = new HashSet<MethodDefinitionHandle>();
+        foreach (var container in module.TopLevelTypeDefinitions)
+        {
+            if (!container.IsStatic || container.ExtensionInfo is not { } extensions)
+                continue;
+            foreach (var (marker, _) in extensions.ExtensionGroups)
+            {
+                foreach (var member in extensions.GetMembersOfGroup(marker))
+                {
+                    var declared = member switch
+                    {
+                        IMethod method => [method],
+                        IProperty property => new[] { property.Getter, property.Setter },
+                        _ => [],
+                    };
+                    foreach (var implementation in declared.Select(method => TypeWalker.ImplementationOf(extensions, method)))
+                        if (implementation is { IsExtensionMethod: false, MetadataToken: var token } && !token.IsNil)
+                            handles.Add((MethodDefinitionHandle)token);
+                }
+            }
+        }
+        return handles;
     }
 
     // --- Field resolution ------------------------------------------------------

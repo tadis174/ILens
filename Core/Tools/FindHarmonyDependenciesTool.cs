@@ -15,8 +15,9 @@ public static class FindHarmonyDependenciesTool
         "transpiler or by a delegate patch parameter, unless a patch line shows its result. One line " +
         "each: the patch kind, Field, Method, Property, Event or Member, the target, '<-', the method " +
         "depending on it, and in brackets how it was found. '?' marks a part not read; a line with one " +
-        "found N times ends with ×N. Unapplied marks a target named where Harmony applies no patch. A " +
-        "target without parameter types names no overload. " +
+        "found N times ends with ×N. Unapplied marks a target named where Harmony applies no patch. Infix " +
+        "lines name the member whose use an inner patch, such as InnerPrefix, patches. A target without " +
+        "parameter types names no overload. " +
         "TypedAttribute and StringTargeted are told apart in the scanned assembly, for a " +
         "string-named type and for a constructor, finalizer, operator or indexer; elsewhere both are " +
         "Attribute. Pair with compare on two builds of the patched assembly to see what still binds.")]

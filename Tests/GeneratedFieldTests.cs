@@ -565,6 +565,19 @@ public sealed class GeneratedFieldTests : IClassFixture<ILensServerFixture>
         "VbModules.BackingFields.Counter..ctor()\n" +
         "VbModules.BackingFields.Counter.Grow()\n" +
         "VbModules.BackingFields.Counter.Inner.Bump(Counter)")]
+    // Code that only passes the backing field on by reference to a method of another assembly is
+    // marked as the field's own answers mark it, and who uses the property asks both of them.
+    [InlineData("vb", "VbModules.BackingFields.Tally", "Count", "read_by",
+        "2 readers of VbModules.BackingFields.Tally.Count [declared] (via get_Count, the backing field):\n" +
+        "VbModules.BackingFields.Tally.Bump() (may read: passes it by ref to System.Threading.Interlocked.Increment(ref int))\n" +
+        "VbModules.BackingFields.Tally.Read()")]
+    [InlineData("vb", "VbModules.BackingFields.Tally", "Count", "assigned_by",
+        "1 writer of VbModules.BackingFields.Tally.Count [declared] (via set_Count, the backing field):\n" +
+        "VbModules.BackingFields.Tally.Bump() (may write: passes it by ref to System.Threading.Interlocked.Increment(ref int))")]
+    [InlineData("vb", "VbModules.BackingFields.Tally", "Count", "used_by",
+        "2 users of VbModules.BackingFields.Tally.Count [declared] (via get_Count, set_Count, the backing field):\n" +
+        "VbModules.BackingFields.Tally.Bump() (may read or write: passes it by ref to System.Threading.Interlocked.Increment(ref int))\n" +
+        "VbModules.BackingFields.Tally.Read()")]
     // A read-only property is set through its backing field, so who sets it is an answer.
     [InlineData("cs", "InterfaceShapes.BackingFields.Box", "Label", "assigned_by",
         "1 writer of InterfaceShapes.BackingFields.Box.Label [declared] (via the backing field):\n" +

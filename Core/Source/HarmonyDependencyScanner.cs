@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using ICSharpCode.Decompiler.CSharp;
 using ICSharpCode.Decompiler.CSharp.Syntax;
 using ICSharpCode.Decompiler.TypeSystem;
+using ICSharpCode.Decompiler.TypeSystem.Implementation;
 
 namespace ILens;
 
@@ -43,19 +44,15 @@ public sealed class HarmonyDependencyScanner
     public const string HarmonyLibNamespace = "HarmonyLib";
 
     // The patch types, in the order Harmony tries them: a method is of the first type it is
-    // named after or marked with, as [HarmonyPrefix] marks a prefix. Harmony 2.4 also tries
-    // InnerPrefix and InnerPostfix, which patch a call inside the target; 2.4 has neither an
-    // attribute nor a HarmonyMethod field that names that call, so a line could not say what
-    // one patches. The release candidates of 3.0 add HarmonyMethod fields that name it, which
-    // the scanner does not read.
+    // named after or marked with, as [HarmonyPrefix] marks a prefix. The inner types patch one use
+    // of a member inside the target: Harmony 2.4 tries InnerPrefix and InnerPostfix, and 3.0 adds
+    // InnerFinalizer and [HarmonyInfix], which makes a prefix, postfix or finalizer an inner one
+    // and names the member (AddInfixTarget). A method named InnerFinalizer in a mod built against
+    // 2.4 counts as one too, since the scan does not know which Harmony a mod is built against.
     private static readonly string[] PatchTypes =
     {
-        "Prefix", "Postfix", "Transpiler", "Finalizer", "ReversePatch"
+        "Prefix", "Postfix", "Transpiler", "Finalizer", "ReversePatch", "InnerPrefix", "InnerPostfix", "InnerFinalizer"
     };
-
-    // The inner patch types named above. A method of one gets no line, but it is a patch method to
-    // Harmony and so is not unapplied.
-    private static readonly string[] InnerPatchTypes = { "InnerPrefix", "InnerPostfix" };
 
     /// <summary>The word that stands in place of the patch kind for a target Harmony applies no patch to.</summary>
     public const string Unapplied = "Unapplied";
@@ -177,8 +174,7 @@ public sealed class HarmonyDependencyScanner
         // their name and attributes make them no patch method.
         var unappliedMethods = methods
             .Where(method => method.HarmonyAttributes.Contains("HarmonyPatch")
-                && PatchTypeOf(method.Method, method.HarmonyAttributes) == null
-                && !IsInnerPatch(method.Method, method.HarmonyAttributes))
+                && PatchTypeOf(method.Method, method.HarmonyAttributes) == null)
             .Select(method => method.Method)
             .ToList();
 
@@ -249,34 +245,40 @@ public sealed class HarmonyDependencyScanner
                         rt, rt.Searched ? "TargetMethodsSearch" : "TargetMethods", patchType, patchSite, type));
         }
 
-        AddInjectedFields(type, patchMethods.Select(patchMethod => (patchMethod.PatchType, patchMethod.Method)),
-            patches.Skip(firstPatch).ToList(), fieldAccesses);
+        var classPatches = patches.Skip(firstPatch).ToList();
         foreach (var (patchType, method, _) in patchMethods)
-            memberLookups.AddRange(InjectedDelegates(method, patchType, $"{ReferenceFormatter.FormatTypeName(type)}.{method.Name}"));
+        {
+            var site = $"{ReferenceFormatter.FormatTypeName(type)}.{method.Name}";
+            // An inner patch also depends on the member whose use inside its target it patches.
+            var innerClass = patchType.StartsWith("Inner", StringComparison.Ordinal)
+                ? AddInfixTarget(method, site, fieldAccesses, memberLookups)
+                : null;
+            if (TakesInjections(patchType))
+                AddInjectedFields(method, site, classPatches.Where(patch => patch.PatchSite == site), fieldAccesses, innerClass);
+            memberLookups.AddRange(InjectedDelegates(method, patchType, site));
+        }
     }
+
+    /// <summary>
+    /// Whether Harmony hands a patch method of this type fields and delegates: a prefix, postfix or
+    /// finalizer, an inner one included.
+    /// </summary>
+    private static bool TakesInjections(string patchType) =>
+        patchType is "Prefix" or "Postfix" or "Finalizer" or "InnerPrefix" or "InnerPostfix" or "InnerFinalizer";
 
     /// <summary>
     /// The fields Harmony hands a prefix, postfix or finalizer through a parameter named ___ and the
     /// field's name. Harmony looks the field up with AccessTools.Field in the class declaring the
     /// patched method, or by its index with AccessTools.DeclaredField when ___ is followed by digits,
-    /// and fails to patch when it is missing. A field is listed on each class the method's targets
-    /// name, which is the class declaring the patched method unless that method is inherited, and on
-    /// '?' when the scan names none.
+    /// and fails to patch when it is missing. A field is listed on each class <paramref name="patches"/>
+    /// target, which is the class declaring the patched method unless that method is inherited, and on
+    /// '?' when the scan names none. An inner patch's field is one of <paramref name="innerClass"/>, the
+    /// class whose member it patches the use of, or '?' where none is read, since Harmony 3.0's
+    /// MethodCreatorTools.ResolveField looks it up there, unless [HarmonyOuter] on the parameter asks for
+    /// the patched method's class.
     /// </summary>
-    private static void AddInjectedFields(ITypeDefinition patchClass,
-        IEnumerable<(string PatchType, IMethod Method)> patchMethods, List<Patch> classPatches, List<FieldAccess> output)
-    {
-        foreach (var (patchType, method) in patchMethods)
-        {
-            if (method is null || patchType is not ("Prefix" or "Postfix" or "Finalizer"))
-                continue;
-            var site = $"{ReferenceFormatter.FormatTypeName(patchClass)}.{method.Name}";
-            AddInjectedFields(method, site, classPatches.Where(patch => patch.PatchSite == site), output);
-        }
-    }
-
-    /// <summary>The ___name parameters of <paramref name="method"/>, as fields of each class <paramref name="patches"/> target.</summary>
-    private static void AddInjectedFields(IMethod method, string site, IEnumerable<Patch> patches, List<FieldAccess> output)
+    private static void AddInjectedFields(
+        IMethod method, string site, IEnumerable<Patch> patches, List<FieldAccess> output, string innerClass = null)
     {
         var classes = patches.Select(patch => patch.TargetType).Distinct().ToList();
         if (classes.Count == 0)
@@ -285,28 +287,36 @@ public sealed class HarmonyDependencyScanner
         {
             var name = parameter.Name["___".Length..];
             var field = name.Length == 0 || name.All(char.IsAsciiDigit) ? "?" : name;
-            output.AddRange(classes.Select(@class => new FieldAccess(@class, field, "Injected", site)));
+            var owners = innerClass is null || IsOuter(parameter) ? classes : [innerClass];
+            output.AddRange(owners.Select(@class => new FieldAccess(@class, field, "Injected", site)));
         }
     }
 
     /// <summary>
-    /// The methods Harmony hands a prefix, postfix or finalizer as delegates, labeled Injected, each
-    /// once. Harmony gives a parameter a delegate to the method its type's Harmony attributes name,
-    /// see <see cref="DelegateTarget"/>, where the parameter's name is none of Harmony's own, all of
-    /// which start with __, and fails the patch where that method is missing. A postfix that returns
-    /// the type of its first parameter is handed the result there instead. Harmony first gives a
-    /// parameter named like one of the patched method's, or mapped to one by [HarmonyArgument], that
-    /// argument. The scan does not compare the names: only a method of this assembly can take a
-    /// delegate type it defines, and a patch of another assembly's method that names a parameter so
-    /// breaks either way. A method of a class the scanned assembly defines, a constructed generic
-    /// class included, gives no line, as no lookup of one does.
+    /// Whether a parameter of an inner patch carries Harmony 3.0's [HarmonyOuter], which binds it in
+    /// the patched method rather than at the use patched.
+    /// </summary>
+    private static bool IsOuter(IParameter parameter) =>
+        parameter.GetAttributes().Any(attribute => attribute.AttributeType is { Namespace: HarmonyLibNamespace, Name: "HarmonyOuter" });
+
+    /// <summary>
+    /// The methods Harmony hands a prefix, postfix or finalizer, an inner one included, as
+    /// delegates, labeled Injected, each once. Harmony gives a parameter a delegate to the method its
+    /// type's Harmony attributes name, see <see cref="DelegateTarget"/>, where the parameter's name is
+    /// none of Harmony's own, all of which start with __, and fails the patch where that method is
+    /// missing. A postfix that returns the type of its first parameter is handed the result there
+    /// instead. Harmony first gives a parameter named like one of the patched method's, or mapped to
+    /// one by [HarmonyArgument], that argument. The scan does not compare the names: only a method of
+    /// this assembly can take a delegate type it defines, and a patch of another assembly's method
+    /// that names a parameter so breaks either way. A method of a class the scanned assembly defines,
+    /// a constructed generic class included, gives no line, as no lookup of one does.
     /// </summary>
     private IEnumerable<MemberLookup> InjectedDelegates(IMethod method, string patchType, string site)
     {
-        if (patchType is not ("Prefix" or "Postfix" or "Finalizer"))
+        if (!TakesInjections(patchType))
             return [];
         var parameters = method.Parameters.AsEnumerable();
-        if (patchType == "Postfix" && method.Parameters.Count > 0 && !method.ReturnType.IsKnownType(KnownTypeCode.Void)
+        if (patchType is "Postfix" or "InnerPostfix" && method.Parameters.Count > 0 && !method.ReturnType.IsKnownType(KnownTypeCode.Void)
             && method.Parameters[0].Type.ReflectionName == method.ReturnType.ReflectionName)
             parameters = parameters.Skip(1);
         return parameters
@@ -626,9 +636,10 @@ public sealed class HarmonyDependencyScanner
 
     /// <summary>
     /// Recover <c>[HarmonyPatch]</c> and <c>[HarmonyDelegate]</c> targets that ILSpy's high-level
-    /// decoder dropped — the overloads that take <c>MethodType</c> or <c>MethodDispatchType</c> —
-    /// by reading the raw attribute blob via <see cref="LenientAttributeReader"/>. Merges into the
-    /// same <see cref="TargetSpec"/> the high-level pass populates.
+    /// decoder dropped — the overloads that take <c>MethodType</c>, <c>MethodDispatchType</c> or
+    /// an <c>ArgumentType[]</c> — by reading the raw attribute blob via
+    /// <see cref="LenientAttributeReader"/>. Merges into the same <see cref="TargetSpec"/> the
+    /// high-level pass populates.
     /// </summary>
     private void AbsorbLenientHarmonyAttributes(TargetSpec spec, IEntity owner)
     {
@@ -647,131 +658,109 @@ public sealed class HarmonyDependencyScanner
                 spec.TypeNamedByString = true;
             }
 
+            List<string> parameterTypes = null;
+            IReadOnlyList<object> kinds = null;
             foreach (var arg in namesTypeByString ? arguments.Skip(1) : arguments)
             {
                 if (arg.ArgType == "System.Type" && arg.Value is string typeName)
-                    spec.TargetType ??= CSharpTypeName(typeName, qualified: true);
+                    spec.TargetType ??= TextTypeName(typeName);
                 else if (arg.ArgType == "System.String" && arg.Value is string member)
                     spec.TargetMember ??= member;
                 else if (IsMethodTypeArg(arg.ArgType) && arg.Value is int ordinal)
                     spec.MethodType ??= MethodTypeOrdinalToName(ordinal);
                 else if (arg.ArgType == "System.Type[]"
                     && arg.Value is IReadOnlyList<string> paramTypes)
-                    spec.ParamTypes ??= paramTypes.Select(name => CSharpTypeName(name, qualified: false)).ToList();
+                    parameterTypes = paramTypes.Select(ParameterTypeOfText).ToList();
+                else if (arg.ArgType == HarmonyLibNamespace + ".ArgumentType[]" && arg.Value is IReadOnlyList<object> values)
+                    kinds = values;
             }
+            // The argument kinds apply to the types of the same attribute.
+            if (parameterTypes != null)
+                spec.ParamTypes ??= WithArgumentKinds(parameterTypes, kinds);
         }
     }
 
     /// <summary>
-    /// A type named by text, as Harmony's AccessTools.TypeByName takes it, written as ILens writes
-    /// types: a full name with '+' for nesting, an assembly-qualified one, or a bare class name that
-    /// matches the first class of that name anywhere, which stays as written.
+    /// A class a reflection name names, as text, which Harmony's AccessTools.TypeByName takes, or as
+    /// an attribute's bytes hold it, written as <see cref="ReferenceFormatter.FormatTypeName(IType)"/>
+    /// writes a class: with its namespace, <c>System.Collections.Generic.List&lt;int&gt;</c>, a nested
+    /// class with the classes enclosing it, each with its own type arguments, and a generic class
+    /// without type arguments in C#'s unbound form,
+    /// <c>System.Collections.Generic.Dictionary&lt;,&gt;.Enumerator</c>. A bare class name, which
+    /// TypeByName matches with the first class of that name anywhere, stays as written, and so
+    /// does a text that is no reflection name (<see cref="ReflectionType"/>).
     /// </summary>
     internal static string TextTypeName(string text) =>
-        CSharpTypeName(LenientAttributeReader.NormalizeTypeName(text), qualified: true);
-
-    /// <summary>A type named by text, written as a parameter type is: by its keyword or short name.</summary>
-    internal static string ParameterTypeOfText(string text) =>
-        CSharpTypeName(LenientAttributeReader.NormalizeTypeName(text), qualified: false);
+        ReflectionType(text) is { } type ? ReferenceFormatter.FormatTypeName(type) : text?.Trim();
 
     /// <summary>
-    /// A type name read from an attribute blob, written as ILens writes types, with '.' for
-    /// nesting rather than '+'. A <paramref name="qualified"/> name is written as
-    /// <see cref="ReferenceFormatter.FormatTypeName(IType)"/> writes a type's name, with its
-    /// namespace, <c>System.Collections.Generic.List&lt;int&gt;</c>, a nested class with the
-    /// classes enclosing it, and a generic class without type arguments in C#'s unbound form,
-    /// <c>System.Collections.Generic.Dictionary&lt;,&gt;.Enumerator</c>; otherwise as
-    /// <see cref="ReferenceFormatter.FormatTypeRef(IType)"/> writes a parameter type, by its
-    /// keyword or short name, <c>List&lt;int&gt;</c>, a nested class with the classes enclosing it
-    /// where one of them has type arguments, <c>Dictionary&lt;int, string&gt;.Enumerator</c>, and by
-    /// its own name otherwise, a generic class without type arguments by its name alone, and a
-    /// nullable value type as <c>int?</c>. Type arguments are written as parameter types are either
-    /// way, each class's after its own name. An array
-    /// is written as <see cref="ReferenceFormatter.FormatTypeRef(IType)"/> writes one, with its
-    /// dimensions and the outermost array's brackets first, where a reflection name lists them
+    /// A type a reflection name names, written as <see cref="ReferenceFormatter.FormatTypeRef(IType)"/>
+    /// writes a parameter type: by its keyword or short name, <c>List&lt;int&gt;</c>, a nested
+    /// class with the classes enclosing it where one of them has type arguments,
+    /// <c>Dictionary&lt;int, string&gt;.Enumerator</c>, and by its own name otherwise, a generic
+    /// class without type arguments by its name alone, a nullable value type as <c>int?</c>, and
+    /// an array with the outermost array's brackets first, where a reflection name lists them
     /// innermost first: <c>System.Int32[,][]</c> is <c>int[][,]</c>.
     /// </summary>
-    private static string CSharpTypeName(string name, bool qualified)
+    internal static string ParameterTypeOfText(string text) =>
+        ReflectionType(text) is { } type ? ReferenceFormatter.FormatTypeRef(type) : text?.Trim();
+
+    /// <summary>
+    /// The type a reflection name names, as ILSpy's ReflectionHelper reads it by the runtime's own
+    /// grammar: assembly qualifiers, the type arguments of each class of a nested name, arrays of
+    /// any rank, and the names the compiler generates, whose angle brackets belong to the name, as
+    /// in <c>Shop.Box+&lt;Run&gt;d__5</c>. It reads the name among the core library's stand-ins
+    /// alone, so that a type reads by its name whatever assemblies the scan loaded. Null for a
+    /// text that is no reflection name, for which TypeByName finds no class either: one that ends
+    /// in a comma, one whose type arguments the counts in its classes' names do not account for,
+    /// and one that C# writes with a comma between its type arguments, which the grammar reads as
+    /// an assembly qualifier.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ReflectionHelper.ParseReflectionName
+    /// parses with System.Reflection.Metadata.TypeName.TryParse and its default options and throws
+    /// where that refuses a name, and where a name's type arguments outnumber the counts in its
+    /// classes' names it throws IndexOutOfRangeException, and where they fall short it leaves a type
+    /// argument null; HarmonyMod's pattern 67 shows each.
+    /// </remarks>
+    internal static IType ReflectionType(string text)
     {
-        if (string.IsNullOrEmpty(name))
-            return name;
-        var element = LenientAttributeReader.WithoutArrayBrackets(name, out var brackets);
-        if (brackets.Count > 0)
-        {
-            // "[*]" is an array of one dimension that need not start at zero, which C# cannot
-            // write and the decompiler writes as "[]".
-            var csharp = brackets.AsEnumerable().Reverse().Select(group => "[" + new string(',', group.Count(c => c == ',')) + "]");
-            return CSharpTypeName(element, qualified) + string.Concat(csharp);
-        }
-
-        var classes = SplitOutsideArguments(name, '+').Select(NamedClass.Read).ToList();
-        var dot = classes[0].Name.LastIndexOf('.');
-        var @namespace = dot < 0 ? "" : classes[0].Name[..dot];
-        classes[0] = classes[0] with { Name = classes[0].Name[(dot + 1)..] };
-        var own = classes[^1];
-        if (!qualified && classes.Count == 1 && own.Count == 0 && own.Arguments.Count == 0
-            && ReferenceFormatter.KeywordFor(@namespace, own.Name) is { } keyword)
-            return keyword;
-        if (!qualified && classes.Count == 1 && own.Arguments.Count == 1 && (@namespace, own.Name) is ("System", "Nullable"))
-            return own.Arguments[0] + "?";
-
-        if (qualified)
-            return (@namespace.Length > 0 ? @namespace + "." : "") + string.Join(".", classes.Select(named => named.Write(unbound: true)));
-        return classes.SkipLast(1).Any(named => named.Arguments.Count > 0)
-            ? string.Join(".", classes.Select(named => named.Write(unbound: false)))
-            : own.Write(unbound: false);
+        var name = text?.Trim();
+        return string.IsNullOrEmpty(name) || !TypeName.TryParse(name.AsSpan(), out var parsed) || !ReadsAsWritten(parsed)
+            ? null
+            : ReflectionHelper.ParseReflectionName(name, StandIns);
     }
 
     /// <summary>
-    /// One class of a name <see cref="CSharpTypeName"/> reads: its name, the count of type
-    /// parameters its name carries where no type arguments follow it, and its type arguments, each
-    /// written as a parameter type is.
+    /// Whether a parsed name reads as its text means it: no assembly qualifier holds an angle
+    /// bracket, as the comma of C#'s <c>Dictionary&lt;int, string&gt;</c> makes one of
+    /// <c>string&gt;</c>, and each generic class has as many type arguments as the counts in its
+    /// classes' names give. A name that counts none keeps its type arguments here, and ILSpy reads
+    /// the class alone.
     /// </summary>
-    private sealed record NamedClass(string Name, int Count, IReadOnlyList<string> Arguments)
+    private static bool ReadsAsWritten(TypeName name)
     {
-        public static NamedClass Read(string text)
-        {
-            var open = text.IndexOf('<');
-            if (open >= 0)
-                return new NamedClass(text[..open], 0, SplitOutsideArguments(text[(open + 1)..^1], ',')
-                    .Select(argument => CSharpTypeName(argument, qualified: false)).ToList());
-            var tick = text.IndexOf('`');
-            return tick >= 0 && int.TryParse(text[(tick + 1)..], out var count)
-                ? new NamedClass(text[..tick], count, [])
-                : new NamedClass(text, 0, []);
-        }
-
-        /// <summary>
-        /// The class with its type arguments, or, where its name counts type parameters and no
-        /// arguments follow it, in C#'s unbound form when <paramref name="unbound"/>,
-        /// <c>Dictionary&lt;,&gt;</c>, and by its name alone otherwise.
-        /// </summary>
-        public string Write(bool unbound) =>
-            Arguments.Count > 0 ? $"{Name}<{string.Join(", ", Arguments)}>"
-            : unbound && Count > 0 ? $"{Name}<{new string(',', Count - 1)}>"
-            : Name;
+        if (name.AssemblyName is { } assembly && assembly.Name.IndexOfAny(['<', '>']) >= 0)
+            return false;
+        if (name.IsArray || name.IsPointer || name.IsByRef)
+            return ReadsAsWritten(name.GetElementType());
+        if (!name.IsConstructedGenericType)
+            return true;
+        var arguments = name.GetGenericArguments();
+        var counted = CountedParameters(name.GetGenericTypeDefinition());
+        return (counted == 0 || counted == arguments.Length) && arguments.All(ReadsAsWritten);
     }
 
-    /// <summary>
-    /// The parts of a name between the <paramref name="separator"/>s outside its angle brackets:
-    /// the classes of a nested name at '+', and the type arguments of a generic one at ','.
-    /// </summary>
-    private static IEnumerable<string> SplitOutsideArguments(string text, char separator)
+    /// <summary>The type parameters the counts after a class's name and its enclosing classes' names give.</summary>
+    private static int CountedParameters(TypeName definition)
     {
-        var depth = 0;
-        var start = 0;
-        for (var i = 0; i < text.Length; i++)
-        {
-            if (text[i] == '<') depth++;
-            else if (text[i] == '>') depth--;
-            else if (text[i] == separator && depth == 0)
-            {
-                yield return text[start..i].Trim();
-                start = i + 1;
-            }
-        }
-        yield return text[start..].Trim();
+        ReflectionHelper.SplitTypeParameterCountFromReflectionName(definition.Name, out var count);
+        return count + (definition.IsNested ? CountedParameters(definition.DeclaringType) : 0);
     }
+
+    // ILSpy builds the stand-ins with the compilation, and a lookup only reads them, so the scans
+    // of several calls share it.
+    private static readonly SimpleTypeResolveContext StandIns = new(new SimpleCompilation(MinimalCorlib.Instance));
 
     private static bool IsMethodTypeArg(string argType) =>
         argType == HarmonyLibNamespace + ".MethodType";
@@ -785,12 +774,17 @@ public sealed class HarmonyDependencyScanner
     private static void AbsorbArg(TargetSpec spec,
         CustomAttributeTypedArgument<IType> arg)
     {
-        if (arg.Type is ICSharpCode.Decompiler.TypeSystem.ArrayType
+        if (arg.Type is ICSharpCode.Decompiler.TypeSystem.ArrayType array
             && arg.Value is ImmutableArray<CustomAttributeTypedArgument<IType>> arr)
         {
-            spec.ParamTypes = arr
-                .Select(a => a.Value is IType type ? ReferenceFormatter.FormatTypeRef(type) : "?")
-                .ToList();
+            // An ArgumentType[] follows the Type[] whose kinds it gives, and is reached here only
+            // where HarmonyLib's enum resolves, as in Harmony's own library.
+            if (array.ElementType.IsKnownType(KnownTypeCode.Type))
+                spec.ParamTypes = arr
+                    .Select(a => a.Value is IType type ? ReferenceFormatter.FormatTypeRef(type) : "?")
+                    .ToList();
+            else if (array.ElementType is { Namespace: HarmonyLibNamespace, Name: "ArgumentType" })
+                spec.ParamTypes = WithArgumentKinds(spec.ParamTypes, arr.Select(a => a.Value).ToList());
             return;
         }
 
@@ -830,14 +824,117 @@ public sealed class HarmonyDependencyScanner
     /// The patch type Harmony gives a method carrying <paramref name="harmonyAttributes"/>, or
     /// null when it is no patch method.
     /// </summary>
-    private static string PatchTypeOf(IMethod method, IReadOnlyCollection<string> harmonyAttributes) =>
-        PatchTypes.FirstOrDefault(patchType =>
+    private static string PatchTypeOf(IMethod method, IReadOnlyCollection<string> harmonyAttributes)
+    {
+        var patchType = PatchTypes.FirstOrDefault(patchType =>
             method.Name == patchType || harmonyAttributes.Contains("Harmony" + patchType));
+        // Harmony 3.0's AttributePatch.Create makes a prefix, postfix or finalizer that carries
+        // [HarmonyInfix] the inner one, and refuses the attribute beside any other type.
+        return patchType is "Prefix" or "Postfix" or "Finalizer" && harmonyAttributes.Contains("HarmonyInfix")
+            ? "Inner" + patchType
+            : patchType;
+    }
 
-    /// <summary>Whether Harmony 2.4 takes a method as a patch of a call inside its target, which gets no line.</summary>
-    private static bool IsInnerPatch(IMethod method, IReadOnlyCollection<string> harmonyAttributes) =>
-        InnerPatchTypes.Any(patchType =>
-            method.Name == patchType || harmonyAttributes.Contains("Harmony" + patchType));
+    // HarmonyLib.InnerTargetKind by ordinal, which [HarmonyInfix] stores.
+    private const int InfixMethod = 0, InfixGetter = 1, InfixSetter = 2, InfixFieldRead = 3, InfixFieldWrite = 4,
+        InfixConstructor = 5, InfixConstant = 6;
+
+    /// <summary>
+    /// Adds the line for the member whose use inside its target an inner patch patches, as its
+    /// <c>[HarmonyInfix]</c> names it and Harmony 3.0's AttributePatch.ResolveInfixTarget looks it
+    /// up: a method; a property's getter or setter, since Harmony patches the call of the accessor,
+    /// with the index types where the attribute gives some, since Harmony picks the property by them,
+    /// and a setter's value after them as '?'; a field read or written; or a constructor, the
+    /// parameterless one where no argument types are given, as Harmony looks it up then. A constant,
+    /// the attribute's one constructor with a single argument, names no member and adds nothing. An
+    /// inner patch without the attribute gets <c>Member ?</c>, since Harmony needs a member there
+    /// and fails without one; 2.4 has no way to name it. The attribute is read from its bytes,
+    /// since its constructors with InnerTargetKind or ArgumentType carry HarmonyLib's enums, which
+    /// ILens's own type system cannot decode. Returns the class whose member it names, or '?' where
+    /// none is read, which the patch's injected fields belong to.
+    /// </summary>
+    private string AddInfixTarget(
+        IMethod method, string site, List<FieldAccess> fieldAccesses, List<MemberLookup> memberLookups)
+    {
+        var infix = _host.ReadCustomAttributesLenient(method)
+            .FirstOrDefault(attribute => attribute.AttributeTypeName == HarmonyLibNamespace + ".HarmonyInfix");
+        if (infix == null)
+        {
+            memberLookups.Add(new MemberLookup("Member", null, null, null, "Infix", site));
+            return "?";
+        }
+        if (infix.FixedArguments.Count == 1)
+            return "?";
+
+        string type = null, member = null;
+        List<string> parameterTypes = null;
+        IReadOnlyList<object> kinds = null;
+        var kind = InfixMethod;
+        foreach (var arg in infix.FixedArguments)
+        {
+            switch (arg.ArgType)
+            {
+                case "System.Type" when arg.Value is string name:
+                    type = TextTypeName(name);
+                    break;
+                case "System.String" when arg.Value is string name:
+                    member = name;
+                    break;
+                case "System.Type[]" when arg.Value is IReadOnlyList<string> names:
+                    parameterTypes = names.Select(ParameterTypeOfText).ToList();
+                    break;
+                case HarmonyLibNamespace + ".ArgumentType[]" when arg.Value is IReadOnlyList<object> values:
+                    kinds = values;
+                    break;
+                case HarmonyLibNamespace + ".InnerTargetKind" when arg.Value is int ordinal:
+                    kind = ordinal;
+                    break;
+            }
+        }
+        parameterTypes = WithArgumentKinds(parameterTypes, kinds);
+
+        switch (kind)
+        {
+            case InfixMethod:
+                memberLookups.Add(new MemberLookup("Method", type, member, parameterTypes, "Infix", site));
+                break;
+            case InfixGetter or InfixSetter:
+                var accessor = member is null ? null : (kind == InfixGetter ? "get_" : "set_") + member;
+                var indexTypes = parameterTypes is { Count: > 0 }
+                    ? kind == InfixSetter ? [.. parameterTypes, "?"] : parameterTypes
+                    : null;
+                memberLookups.Add(new MemberLookup("Method", type, accessor, indexTypes, "Infix", site));
+                break;
+            case InfixFieldRead or InfixFieldWrite:
+                fieldAccesses.Add(new FieldAccess(type ?? "?", member ?? "?", kind == InfixFieldRead ? "InfixRead" : "InfixWrite", site));
+                break;
+            case InfixConstructor:
+                memberLookups.Add(new MemberLookup("Method", type, ".ctor", parameterTypes ?? [], "Infix", site));
+                break;
+            case InfixConstant:
+                return "?";
+            default:
+                memberLookups.Add(new MemberLookup("Member", type, member, parameterTypes, "Infix", site));
+                break;
+        }
+        return type ?? "?";
+    }
+
+    /// <summary>
+    /// Parameter types with the kinds an ArgumentType[] gives them, as Harmony applies them to the
+    /// Type[] beside it: Ref and Out make the type with MakeByRefType, written <c>ref T</c> as such a
+    /// type is, Pointer with MakePointerType, written <c>T*</c>, and Normal leaves it. Without kinds,
+    /// or for a type not read, the types stay as they are.
+    /// </summary>
+    private static List<string> WithArgumentKinds(List<string> types, IReadOnlyList<object> kinds) =>
+        types is null || kinds is null
+            ? types
+            : types.Select((type, index) => type == "?" || index >= kinds.Count ? type : kinds[index] switch
+            {
+                1 or 2 => "ref " + type,
+                3 => type + "*",
+                _ => type,
+            }).ToList();
 
     /// <summary>
     /// The method that computes a patch class's targets, TargetMethod or TargetMethods, found as

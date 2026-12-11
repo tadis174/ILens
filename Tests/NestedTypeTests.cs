@@ -85,6 +85,40 @@ public sealed class NestedTypeTests : IClassFixture<ILensServerFixture>
         Assert.DoesNotContain("public class Generated", code);
     }
 
+    // An older compiler names fields of its helper class $$method or __StaticArrayInit, or types one
+    // as a top-level __StaticArrayInit struct, which the decompiler leaves out of that class where
+    // it writes array initializers. The class comes with every field it holds, in its code and in
+    // a search of its code.
+    [Fact]
+    public async Task AnOlderCompilersHelperClass_ComesWithEachOfItsFields()
+    {
+        var path = OldHelperClassAssembly.Write();
+        try
+        {
+            string code = await Decompile(OldHelperClassAssembly.HelperClass, path);
+
+            Assert.StartsWith($"// {OldHelperClassAssembly.HelperClass}\n", code);
+            foreach (string field in new[] { "$$method0x6000001-1;", "__StaticArrayInit0;", "Payload;", "Kept;" })
+                Assert.Contains(field, code);
+
+            CallToolResult search = await _server.Client.CallToolAsync("search_code",
+                new Dictionary<string, object?>
+                {
+                    ["assembly"] = path,
+                    ["regex"] = @"\$\$method",
+                    ["type_name"] = OldHelperClassAssembly.HelperClass,
+                    ["include_compiler_generated"] = true,
+                });
+            string text = string.Join("\n", search.Content.OfType<TextContentBlock>().Select(block => block.Text));
+            Assert.False(search.IsError == true, text);
+            Assert.Contains("$$method0x6000001-1;", text);
+        }
+        finally
+        {
+            BurstShapedAssembly.TryDelete(path);
+        }
+    }
+
     // A top-level delegate is a declaration the decompiler writes, though no class or struct, so
     // it keeps its namespace and comes without a comment.
     [Fact]

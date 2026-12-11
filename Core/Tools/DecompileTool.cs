@@ -1,4 +1,7 @@
 using System.ComponentModel;
+using System.Reflection.Metadata;
+using System.Text;
+using ICSharpCode.Decompiler.Metadata;
 using ICSharpCode.Decompiler.TypeSystem;
 using ModelContextProtocol.Server;
 
@@ -70,7 +73,6 @@ public static class DecompileTool
             type = resolver.ResolveType(type_name);
         }
 
-        // IsNullOrEmpty rather than null, so an LLM passing "" for "omit" gets the type.
         if (string.IsNullOrEmpty(member_name))
         {
             if (hint.IsGiven)
@@ -80,9 +82,10 @@ public static class DecompileTool
             // A top-level type comes with its namespace, and a nested type alone, under a comment
             // that names it, as one names a member; so does a top-level type the decompiler
             // writes no declaration for, such as an anonymous type.
-            return type.DeclaringTypeDefinition is null
+            var code = type.DeclaringTypeDefinition is null
                 ? host.DecompileType(type)
                 : $"// {ReferenceFormatter.FormatTypeName(type)}\n{host.DecompileNestedType(type)}";
+            return WithKeywords(host, code, MethodsWithNested(host, type));
         }
 
         var (symbol, origin, _) = resolver.ResolveMember(type, member_name, hint);
@@ -99,11 +102,13 @@ public static class DecompileTool
         {
             IMethod method => (ReferenceFormatter.NameAmong(method, namesakes.OfType<IMethod>(),
                     (m, full) => ReferenceFormatter.FormatResolvedSignature(m, type, full)),
-                host.DecompileMethod(method) + host.CodeShownApart(method)),
+                WithKeywords(host, host.DecompileMethod(method) + host.CodeShownApart(method),
+                    host.BodiesReadForUses(method))),
             IProperty property => (ReferenceFormatter.NameAmong(property, namesakes.OfType<IProperty>(),
                     (p, full) => $"{typeDisplay}.{p.Name}{ReferenceFormatter.FormatIndices(p, full)}"),
-                host.DecompileProperty(property)),
-            IEvent @event => ($"{typeDisplay}.{@event.Name}", host.DecompileEvent(@event)),
+                Accessors(host, host.DecompileProperty(property), property.Getter, property.Setter)),
+            IEvent @event => ($"{typeDisplay}.{@event.Name}",
+                Accessors(host, host.DecompileEvent(@event), @event.AddAccessor, @event.RemoveAccessor, @event.InvokeAccessor)),
             IField field => ($"{typeDisplay}.{field.Name}", host.DecompileField(field)),
             _ => throw new InvalidOperationException($"No decompilation for {symbol.SymbolKind}."),
         };
@@ -125,7 +130,50 @@ public static class DecompileTool
         var reference = ReferenceFormatter.NameAmong(extension.Method, extension.Namesakes,
             (method, full) => ReferenceFormatter.FormatResolvedSignature(method, extension.Type, full));
         var notChecked = extension.NotChecked is null ? "" : $"\n// {extension.NotChecked}";
-        return $"// {reference} {extension.Origin.Format()}{notChecked}\n{host.DecompileMethod(extension.Method)}" +
-            host.CodeShownApart(extension.Method);
+        return $"// {reference} {extension.Origin.Format()}{notChecked}\n" + WithKeywords(host,
+            host.DecompileMethod(extension.Method) + host.CodeShownApart(extension.Method),
+            host.BodiesReadForUses(extension.Method));
+    }
+
+    /// <summary>
+    /// A property's or event's declaration, <paramref name="code"/>, followed by the code the
+    /// decompiler writes apart from its accessors, as decompile of an accessor shows it, and
+    /// ended as <see cref="WithKeywords"/> ends code.
+    /// </summary>
+    private static string Accessors(AssemblyHost host, string code, params IMethod[] accessors) =>
+        WithKeywords(host, code + host.CodeShownApart(accessors),
+            accessors.Where(accessor => accessor is not null).SelectMany(host.BodiesReadForUses));
+
+    /// <summary>
+    /// <paramref name="code"/>, ended with a comment line for each line of
+    /// <see cref="AssemblyHost.NotCheckedKeywordsInCode"/> on <paramref name="bodies"/>, the
+    /// methods whose code it shows: a call whose keyword ILens did not read is written with
+    /// <c>ref</c> or another library's keyword, and the code alone cannot say which. A field's
+    /// declaration gets none: the initializer it shows is the start of the constructors, whose
+    /// other calls it does not show.
+    /// </summary>
+    private static string WithKeywords(AssemblyHost host, string code, IEnumerable<MethodDefinitionHandle> bodies)
+    {
+        if (host.NotCheckedKeywordsInCode(bodies) is not { } lines)
+            return code;
+        var text = new StringBuilder(code);
+        if (!code.EndsWith('\n'))
+            text.Append('\n');
+        foreach (var line in lines.Split('\n'))
+            text.Append("// ").Append(line).Append('\n');
+        return text.ToString();
+    }
+
+    /// <summary>The methods of <paramref name="type"/> and of the types nested in it, whose code its declaration shows.</summary>
+    private static IEnumerable<MethodDefinitionHandle> MethodsWithNested(AssemblyHost host, ITypeDefinition type)
+    {
+        var metadata = ((MetadataModule)host.TypeSystem.MainModule).MetadataFile.Metadata;
+        return Walk((TypeDefinitionHandle)type.MetadataToken);
+
+        IEnumerable<MethodDefinitionHandle> Walk(TypeDefinitionHandle handle)
+        {
+            var definition = metadata.GetTypeDefinition(handle);
+            return definition.GetMethods().Concat(definition.GetNestedTypes().SelectMany(Walk));
+        }
     }
 }

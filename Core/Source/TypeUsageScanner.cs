@@ -380,9 +380,14 @@ public sealed class TypeUsageScanner
     /// For a method, the return type its signature gives; null for a field and for a row that
     /// cannot be read.
     /// </param>
+    /// <param name="SignatureUnread">
+    /// For a method, whether its rows' signature cannot be decoded (<see cref="Decoding"/>): it is
+    /// then known by its name alone, written with <c>(?)</c> for its parameters, and no parameter
+    /// or return hint fits it.
+    /// </param>
     public sealed record ReferencedMember(
         string Name, bool IsField, IReadOnlyList<IType> ParameterTypes, IReadOnlyList<MemberReferenceHandle> References,
-        IMethod Called, int TypeParameterCount = 0, IType ReturnType = null);
+        IMethod Called, int TypeParameterCount = 0, IType ReturnType = null, bool SignatureUnread = false);
 
     /// <summary>
     /// The members of the type the assembly references, by name and signature. A reference
@@ -418,6 +423,7 @@ public sealed class TypeUsageScanner
             IMethod called = null;
             IType returnType = null;
             var typeParameterCount = 0;
+            var unread = false;
             if (!group.Value.IsField)
             {
                 try
@@ -426,18 +432,30 @@ public sealed class TypeUsageScanner
                     parameters = signature.ParameterTypes;
                     returnType = signature.ReturnType;
                     typeParameterCount = signature.GenericParameterCount;
-                    called = _inReferences?.ResolveMethod(group.Value.Rows[0], default);
-                    if (called is not null)
-                        called = _calls.Read(_inReferences, called, group.Value.Rows,
-                            row => _inReferences.ResolveMethod(row, default));
                 }
                 catch (Exception e) when (Decoding.Failed(e))
                 {
-                    // Printed without parameters; still reachable by name.
+                    // Known by its name alone, still reachable by it: written with (?) for its
+                    // parameters, which no hint fits.
+                    unread = true;
+                }
+                if (!unread)
+                {
+                    try
+                    {
+                        called = _inReferences?.ResolveMethod(group.Value.Rows[0], default);
+                        if (called is not null)
+                            called = _calls.Read(_inReferences, called, group.Value.Rows,
+                                row => _inReferences.ResolveMethod(row, default));
+                    }
+                    catch (Exception e) when (Decoding.Failed(e))
+                    {
+                        // Named from its signature, whose keywords for ref then stay unknown.
+                    }
                 }
             }
             return new ReferencedMember(group.Key.Name, group.Value.IsField, parameters, group.Value.Rows, called,
-                typeParameterCount, returnType);
+                typeParameterCount, returnType, unread);
         }).ToList();
     }
 
@@ -486,7 +504,8 @@ public sealed class TypeUsageScanner
     {
         var rows = fields.SelectMany(f => f.References).ToHashSet();
         return new FieldAccessScanner(_file, _module,
-                token => token.Kind == HandleKind.MemberReference && rows.Contains((MemberReferenceHandle)token))
+                token => token.Kind == HandleKind.MemberReference && rows.Contains((MemberReferenceHandle)token),
+                _inReferences is null ? null : (caller, token) => _calls.ReadCall(_inReferences, caller, token))
             .Find(kind);
     }
 

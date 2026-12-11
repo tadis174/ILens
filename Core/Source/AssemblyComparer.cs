@@ -65,6 +65,19 @@ public sealed class AssemblyComparer
     /// </summary>
     public bool ComparesBodies => !A.IsReferenceAssembly && !B.IsReferenceAssembly;
 
+    /// <summary>
+    /// What ends an error saying that a name was found in neither build, where one of them is a
+    /// reference assembly: <see cref="AssemblyHost.LeftOutSentence"/> of the builds that are, after
+    /// a space, and nothing where neither is one.
+    /// </summary>
+    public string NotFoundLeftOut => (A.IsReferenceAssembly, B.IsReferenceAssembly) switch
+    {
+        (true, true) => " " + AssemblyHost.LeftOutSentence("A and B are reference assemblies"),
+        (true, false) => " " + AssemblyHost.LeftOutSentence("A is a reference assembly"),
+        (false, true) => " " + AssemblyHost.LeftOutSentence("B is a reference assembly"),
+        _ => "",
+    };
+
     /// <summary>How a type's presence differs between A and B.</summary>
     public enum TypePresence { Added, Removed, Changed }
 
@@ -417,7 +430,7 @@ public sealed class AssemblyComparer
     /// metadata name, which a printed name can share with a nested class.
     /// </remarks>
     private static IMethod SameMethodIn(AssemblyHost host, IMethod method) =>
-        method.IsExtensionMethod && TypeWalker.NamesTypeParameter(TypeWalker.ExtendedType(method))
+        TypeWalker.IsExtension(method) && TypeWalker.NamesTypeParameter(TypeWalker.ExtendedType(method))
         && method.DeclaringTypeDefinition is { } declaring
         && host.TypeSystem.MainModule.GetTypeDefinition(declaring.FullTypeName) is { } counterpart
             ? counterpart.DeclaredMethods().FirstOrDefault(candidate => AreOneMember(method, candidate))
@@ -758,7 +771,7 @@ public sealed class AssemblyComparer
                 .Select(side => (side.Name, Types: side.Host.Resolver.Meant(typeName, "it")))
                 .Where(side => side.Types != null)
                 .Select(side => $" In {side.Name}, types {side.Types}."));
-        return new ArgumentException($"Type '{typeName}' not found in either assembly.{meant}");
+        return new ArgumentException($"Type '{typeName}' not found in either assembly.{meant}{NotFoundLeftOut}");
     }
 
     private static IEnumerable<ITypeDefinition> SelectTypes(

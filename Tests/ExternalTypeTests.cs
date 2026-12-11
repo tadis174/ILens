@@ -597,7 +597,7 @@ public sealed class ExternalTypeTests : IClassFixture<ILensServerFixture>
                 "HarmonyMod.ExternalIndexerGetterPatch", "HarmonyMod.ExternalIndexerSetterPatch",
                 "HarmonyMod.FinalizeMethodPatch", "HarmonyMod.GenericConstructorPatch",
                 "HarmonyMod.GenericNestedConstructorPatch", "HarmonyMod.GenericNestedPatch", "HarmonyMod.GetterPatch",
-                "HarmonyMod.GridConstructorPatch",
+                "HarmonyMod.GridArgumentConstructorPatch", "HarmonyMod.GridConstructorPatch",
                 "HarmonyMod.IgnoredTypesEventAdderPatch", "HarmonyMod.IgnoredTypesEventRemoverPatch",
                 "HarmonyMod.IgnoredTypesFinalizerPatch", "HarmonyMod.IgnoredTypesGetterPatch",
                 "HarmonyMod.IgnoredTypesSetterPatch", "HarmonyMod.IgnoredTypesStaticConstructorPatch",

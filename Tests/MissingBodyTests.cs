@@ -45,8 +45,10 @@ public sealed class MissingBodyTests : IClassFixture<ILensServerFixture>
         "// BaseShift.Bodies.Native.Beep(uint, uint) → bool — neither assembly has a body for it: extern in both.")]
     [InlineData("BaseShift.Bodies.Native", "Count",
         "// BaseShift.Bodies.Native.Count() → int — neither assembly has a body for it: extern in both.")]
+    // The declaration line writes extern where the method's flags put its code outside the
+    // assembly, so it shows the change that the verdict below names.
     [InlineData("BaseShift.Bodies.Hatch", "Open",
-        "// public abstract void Open() → public void Open()\n" +
+        "// public abstract void Open() → public extern void Open()\n" +
         "// BaseShift.Bodies.Hatch.Open() → void — neither assembly has a body for it: abstract in A, extern in B.")]
     public async Task Compare_Bodies_OfAMethodWithoutABodyInEitherBuild_SaysWhyInsteadOfComparing(
         string typeName, string memberName, string expected)

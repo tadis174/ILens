@@ -112,6 +112,17 @@ public static class ListOutput
     }
 
     /// <summary>
+    /// The lines that end an answer after its list, such as the line from <see cref="NotShown"/>
+    /// and one that says what the assembly cannot show: each that is not null, in order, one per
+    /// line, or null where none is.
+    /// </summary>
+    public static string Notes(params string[] lines)
+    {
+        var given = lines.Where(line => line is not null).ToList();
+        return given.Count == 0 ? null : string.Join("\n", given);
+    }
+
+    /// <summary>
     /// The header for <paramref name="total"/> entries. <paramref name="subject"/> is what the
     /// list is about, with its relation ("to AstNode.AddChild(T, Role&lt;T&gt;)"), or null.
     /// With no entries it is the whole answer, so it takes no colon.

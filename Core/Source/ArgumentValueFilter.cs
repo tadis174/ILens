@@ -142,6 +142,11 @@ internal static class ArgumentValueFilter
                 return TakeList(schema, value, out taken);
             case "string" when ListedValues(schema) is { } listed:
                 return TakeListedName(listed, value, out taken) ? null : $"Valid values: {Names(listed)}.";
+            // An empty text names nothing, and read as the parameter left out it would answer another
+            // question, such as a whole type's code for an empty member name. No call of an MCP client
+            // seen in use passed one: 0 of 9,951 calls on 2026-12-11.
+            case "string" when value.ValueKind == JsonValueKind.String && value.GetString().Length == 0:
+                return "Expected a non-empty string; leave the argument out to leave it unset.";
             case "string":
                 return value.ValueKind == JsonValueKind.String ? null : "Expected a string.";
             case "integer":
@@ -175,8 +180,11 @@ internal static class ArgumentValueFilter
         var elements = new List<JsonElement>();
         foreach (var element in lone ? [value] : value.EnumerateArray().ToArray())
         {
-            if (Take(items, element, out var takenElement) != null)
-                return expected;
+            if (Take(items, element, out var takenElement) is { } elementExpected)
+                return element.ValueKind == JsonValueKind.String && element.GetString().Length == 0
+                    && ListedValues(items) is null
+                    ? elementExpected
+                    : expected;
 
             changed |= takenElement.ValueKind != JsonValueKind.Undefined;
             elements.Add(takenElement.ValueKind != JsonValueKind.Undefined ? takenElement : element);

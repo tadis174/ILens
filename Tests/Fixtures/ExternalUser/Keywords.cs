@@ -1,3 +1,4 @@
+using System;
 using ExternalLib;
 
 namespace ExternalUser.Keywords
@@ -10,6 +11,27 @@ namespace ExternalUser.Keywords
     public class Clerk
     {
         private readonly Vault _vault = new Vault();
+
+        // Fields passed to TryTake as its out argument, whose keyword is in ExternalLib alone as
+        // well: by TakeFirst itself, by a lambda alone in TakeLater, and by a lambda in TakeBoth,
+        // which also stores into its field.
+        private string _taken, _later, _both;
+
+        public void TakeFirst() => _vault.TryTake(0, out _taken);
+
+        public Action TakeLater() => () => _vault.TryTake(0, out _later);
+
+        public void TakeBoth()
+        {
+            _both = "";
+            Action take = () => _vault.TryTake(0, out _both);
+            take();
+        }
+
+        // A field-like event whose subscriber list Quiet passes by reference to Silence.
+        public event EventHandler Changed;
+
+        public void Quiet() => _vault.Silence(ref Changed);
 
         // A property, since what a property uses is asked of its accessors.
         public string First

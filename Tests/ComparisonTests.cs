@@ -1045,6 +1045,48 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
         Assert.StartsWith(expectedStart, await CallToolText("compare", arguments));
     }
 
+    // Pair is a struct in A and a record struct in B, which overrides the methods every struct
+    // inherits from System.ValueType: A inherits them from another assembly and holds no code of
+    // them, as for a class and System.Object.
+    [Theory]
+    [InlineData("GetHashCode", null, "// BaseShift.Modifiers.Pair.GetHashCode() → int — only B has it.\n\n")]
+    [InlineData("ToString", null, "// BaseShift.Modifiers.Pair.ToString() → string — only B has it.\n\n")]
+    [InlineData("Equals", "object", "// BaseShift.Modifiers.Pair.Equals(object) → bool — only B has it.\n\n")]
+    public async Task Compare_Bodies_AnOverrideOfAValueTypeMethodOneBuildDeclares_IsOnlyThatBuilds(
+        string memberName, string? parameterType, string expectedStart)
+    {
+        var arguments = new Dictionary<string, object?>
+        {
+            ["assembly_a"] = BaseShiftPath("BaseShift.dll"),
+            ["assembly_b"] = BaseShiftPath("BaseShift2.dll"),
+            ["type_name"] = "BaseShift.Modifiers.Pair",
+            ["member_name"] = memberName,
+        };
+        if (parameterType is null)
+            arguments["parameter_count"] = 0;
+        else
+            arguments["parameter_types"] = new[] { parameterType };
+        Assert.StartsWith(expectedStart, await CallToolText("compare", arguments));
+    }
+
+    // Neither build of the struct Steady declares GetHashCode, so the name means System.ValueType's,
+    // which another assembly defines.
+    [Fact]
+    public async Task Compare_Bodies_AValueTypeMethodNeitherBuildDeclares_NamesTheFileOfSystemValueType()
+    {
+        string text = await CallToolError("compare", new()
+        {
+            ["assembly_a"] = BaseShiftPath("BaseShift.dll"),
+            ["assembly_b"] = BaseShiftPath("BaseShift2.dll"),
+            ["type_name"] = "BaseShift.Modifiers.Steady",
+            ["member_name"] = "GetHashCode",
+        });
+
+        Assert.StartsWith("Error: ArgumentException: BaseShift.Modifiers.Steady inherits System.ValueType.GetHashCode() " +
+            "from a base class this assembly does not define; System.ValueType comes from ", text);
+        Assert.EndsWith(".dll.", text);
+    }
+
     // Neither build declares GetType, so the name means System.Object's, which another assembly
     // defines; the core library the decompiler finds depends on the machine.
     [Fact]
@@ -2040,9 +2082,11 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
         Assert.Equal(await DecompiledSettle("BaseShift2.dll"), b);
 
         // The diff with the default context is much shorter than the two bodies were in full.
-        string diff = await CompareSettle();
+        // Its first two lines name the assemblies by their full paths, which grow with the depth
+        // of the folder the tests run from, so the count starts below them.
+        string diff = string.Join("\n", (await CompareSettle()).Split('\n').Skip(2));
         Assert.True(diff.Length < (a.Length + b.Length) / 3,
-            $"The diff has {diff.Length} characters, the two bodies {a.Length + b.Length}.");
+            $"The diff below its header has {diff.Length} characters, the two bodies {a.Length + b.Length}.");
     }
 
     // Settle's code as decompile prints it, without its header line.

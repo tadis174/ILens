@@ -15,17 +15,23 @@ namespace Tests;
 /// Both's call of Fill the library of Twice's second. Calls.User.TakeTwice(ref int) passes it to
 /// Take through LibB and through LibC. Calls.User.Add(ref int) passes it to
 /// System.Runtime.CompilerServices.Unsafe.Add&lt;int&gt;(ref int, int) through a library named
-/// Missing. LibB, LibC and Missing are never written. The core library the assembly names is
-/// netstandard, so that a folder can hold an empty one beside it
-/// (<see cref="EmptyCoreAssembly"/>): then no library defines Unsafe, and the decompiler adds a
-/// stand-in for it.
+/// Missing, or through System.Runtime.CompilerServices.Unsafe 6.0.0.0, the package's, where the
+/// caller asks for it. LibB, LibC, Missing and the package are never written. The core library the
+/// assembly names is netstandard, without a public key token, so that a folder can hold an empty
+/// one beside it (<see cref="EmptyCoreAssembly"/>): then no library defines Unsafe, and the
+/// decompiler adds a stand-in for it. The decompiler takes an assembly without a target framework
+/// attribute and without a strong-named reference to a core library for one built for the .NET
+/// Framework.
 /// </summary>
 internal static class SameNameCallsAssembly
 {
     private static readonly Version LibraryVersion = new(1, 0, 0, 0);
 
-    /// <summary>Write Calls.dll into <paramref name="folder"/> and return its path.</summary>
-    public static string Write(string folder)
+    /// <summary>
+    /// Write Calls.dll into <paramref name="folder"/> and return its path. Add calls Unsafe through
+    /// the package's library where <paramref name="unsafeFromItsPackage"/> is true.
+    /// </summary>
+    public static string Write(string folder, bool unsafeFromItsPackage = false)
     {
         var metadata = new MetadataBuilder();
         metadata.AddModule(0, metadata.GetOrAddString("Calls.dll"), metadata.GetOrAddGuid(Guid.NewGuid()),
@@ -38,7 +44,10 @@ internal static class SameNameCallsAssembly
         var boxOfA = Box(Library("LibA", LibraryVersion));
         var boxOfB = Box(Library("LibB", LibraryVersion));
         var boxOfC = Box(Library("LibC", LibraryVersion));
-        var unsafeClass = metadata.AddTypeReference(Library("Missing", LibraryVersion),
+        var unsafeLibrary = unsafeFromItsPackage
+            ? Library("System.Runtime.CompilerServices.Unsafe", new Version(6, 0, 0, 0))
+            : Library("Missing", LibraryVersion);
+        var unsafeClass = metadata.AddTypeReference(unsafeLibrary,
             metadata.GetOrAddString("System.Runtime.CompilerServices"), metadata.GetOrAddString("Unsafe"));
 
         // The signatures in their encoded form: 0x00 a static method, 0x10 a generic one followed

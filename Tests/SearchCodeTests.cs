@@ -411,7 +411,7 @@ public sealed class SearchCodeTests : IClassFixture<ILensServerFixture>
     [InlineData(Marker, "SearchText.Reader", "SearchText", "type_name and namespace are two scopes")]
     [InlineData(Marker, "SearchText.Missing", null, "Type not found: SearchText.Missing.")]
     [InlineData(Marker, null, "Missing", "Namespace not found: Missing.")]
-    [InlineData("", null, null, "regex is empty.")]
+    [InlineData("", null, null, "Invalid value \"\" for argument 'regex'.")]
     [InlineData("(", null, null, "Invalid pattern '(' at offset 1.")]
     public async Task AQuestionThatCannotBeAnswered_IsAnError(
         string regex, string? typeName, string? @namespace, string expected)

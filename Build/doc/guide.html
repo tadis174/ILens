@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ILens 14 — User Guide</title>
+<title>ILens 15 — User Guide</title>
 <style>
 :root {
   --brand-green:        #008800;
@@ -151,7 +151,7 @@ ul.tight li { margin: 0.3rem 0; }
   </div>
   <div class="header-text">
     <h1>ILens</h1>
-    <p class="version">Version 14 — user guide</p>
+    <p class="version">Version 15 — user guide</p>
     <p class="tagline">MCP server for inspecting .NET assemblies</p>
   </div>
 </div>
@@ -209,7 +209,7 @@ question is, which is why the baseline column repeats.</p>
 </table>
 
 <p class="caption">Measured against <code>ICSharpCode.Decompiler.dll</code> 11.2.0.10050 on
-2026-12-05; token figures are character counts divided by 4, not a real tokenizer.</p>
+2026-12-11; token figures are character counts divided by 4, not a real tokenizer.</p>
 
 <p>ILens turns assembly inspection into bounded, targeted lookups instead of full-file dumps —
 which is what makes it cheap enough to leave registered as an always-available tool.</p>
@@ -623,7 +623,10 @@ answers with it.</p>
 declares for the type, one of its base classes or one of its interfaces: any static method marked
 as an extension method, as a C# static class, a Visual Basic module or an F# class declares one,
 with its receiver passed by value or by <code>ref</code>, <code>in</code> or <code>ref
-readonly</code>. One whose receiver is a type parameter is found through every type that meets its
+readonly</code>. The methods the compiler makes of a C# 14 extension block's property accessors
+and static members count as well, such as <code>GaugeExtensions.get_Doubled(Gauge)</code> and
+<code>GaugeExtensions.Empty()</code>, and are found by those names through the type the block
+extends. One whose receiver is a type parameter is found through every type that meets its
 constraints, by C#'s rule as the decompiler checks it, which differs from C# in four cases: it
 takes <code>unmanaged</code> for <code>struct</code>, lets a ref struct meet a method without
 constraints, fails a constraint that names a second type parameter, and lets a generic type asked
@@ -644,8 +647,25 @@ for an array type with the array, <code>[extension method on System.Byte[]]</cod
 array type, a public instance member of <code>System.Array</code> or <code>System.Object</code>
 of the name comes first and is answered as through that class, while a static one such as
 <code>System.Array.Reverse</code> does not; then come the extension methods C# would bind on such
-an array, except those for <code>Span&lt;T&gt;</code> and <code>ReadOnlySpan&lt;T&gt;</code>, to
-which C# 14 converts an array, so a method for a span is not found through an array. Through a
+an array. They include those for <code>Span&lt;T&gt;</code> and <code>ReadOnlySpan&lt;T&gt;</code>,
+to which C# 14 converts an array of one dimension for a receiver: <code>Span&lt;T&gt;</code> of its
+element, and <code>ReadOnlySpan&lt;T&gt;</code> of a type its element converts to by identity or
+reference. So on the test assembly <code>ModernUser.dll</code>, <code>int[]</code> reaches
+<code>CountOf(this ReadOnlySpan&lt;int&gt;, int)</code> and <code>string[]</code> reaches
+<code>Joined(this ReadOnlySpan&lt;object&gt;)</code>, while <code>int[]</code> does not reach the
+latter, since an <code>int</code> converts to <code>object</code> by boxing. No array reaches a
+span passed by <code>ref</code>, which takes the caller's variable itself.</p>
+<p>A lookup by <code>member_name</code> through <code>System.String</code> finds the extension
+methods for a read-only span that C# 14 lets code call on a string, such as
+<code>ContainsAny(ReadOnlySpan&lt;char&gt;, SearchValues&lt;string&gt;)</code>, and by
+<code>ContainsAny&lt;T&gt;</code> the overloads for <code>ReadOnlySpan&lt;T&gt;</code>, whose type
+argument C# takes from the other arguments or as written. They are found beside the methods for
+the string's base types and interfaces, since C# 14 calls the read-only span's method where one for
+an interface bears the same name, and only where no method for the string itself bears the name.
+Through <code>System.Span`1</code> the lookup finds the methods for a read-only span of any
+element where no method for the span itself bears the name. A method whose receiver is passed by
+<code>ref</code> is not found this way, and <code>analyze</code>'s <code>extension_methods</code>
+lists only a string's and a span's own methods. Through a
 type another
 assembly defines, see <a href="#conv-other-assemblies">Types from other assemblies</a>.</p>
 
@@ -660,8 +680,13 @@ past the first: <code>int[,]</code> matches a two-dimensional array and <code>in
 array of them. A trailing <code>*</code> matches a pointer, and a tuple matches as the
 <code>ValueTuple&lt;...&gt;</code> it prints as. A trailing <code>?</code> is read as C# reads
 it: <code>int?</code> matches the nullable type alone, <code>string?</code> what
-<code>string</code> matches, and <code>T?</code> both the nullable form of a struct's type
-parameter and a type parameter. A <code>ref</code>, <code>out</code> or <code>in</code> prefix
+<code>string</code> matches, and <code>T?</code> after a type parameter its
+<code>Nullable&lt;T&gt;</code> first, as the answers write it. So a method written
+<code>M&lt;T&gt;(T?)</code> beside an overload of its name for classes whose parameter the code
+annotates, which the answers write <code>M&lt;T&gt;(T)</code>, is reached by the form the answers
+give, such as ICSharpCode.Decompiler's <code>WhereNotNull&lt;T&gt;(IEnumerable&lt;T?&gt;)</code>; a
+lone method whose annotated type parameter has no such overload is still reached by
+<code>T?</code>. A <code>ref</code>, <code>out</code> or <code>in</code> prefix
 matches only a parameter passed by reference, whichever keyword it has. A type copied from a
 line that names a member as declared, as <code>find_methods</code> and the headers write it,
 matches what it came from, and so does a nullable type copied from the decompiled code, such as
@@ -676,7 +701,7 @@ prefix a parameter passed by value or by reference. An overload hint in <code>de
 <a href="#conv-member-lookup">Member lookup</a>: a pattern without a prefix fits only a parameter
 passed by value, <code>int</code> does not fit <code>int?</code>, a name without type arguments
 fits only a type without them, <code>[]</code> fits only an array of one dimension, and
-<code>T?</code> fits a type parameter only where the code marks it <code>T?</code>.</p>
+<code>T?</code> after a type parameter fits only its <code>Nullable&lt;T&gt;</code>.</p>
 
 <p id="conv-generated"><strong>Generated code.</strong> The tools that list types or members,
 <code>find_types</code>, <code>find_methods</code>, <code>list_members</code>,
@@ -809,8 +834,15 @@ installed .NET instead, so that such a folder does not stand in for the framewor
 built for: a folder whose core library is <code>mscorlib.dll</code>, such as a Unity game's
 library folder or Windows' .NET Framework folder, or one whose .NET runtime is older than the
 assembly's. A folder with a .NET runtime at least as new, such as the folder of a game that runs
-on .NET, keeps its place in the order. A library built for .NET Standard or the .NET Framework
-takes its framework from the first folder that holds it. So the remedy is always to make the right
+on .NET, keeps its place in the order. A library found anywhere at a version older than the one
+the assembly references is taken from the installed .NET as well, such as the .NET Framework's
+stand-ins in a folder without <code>mscorlib.dll</code>, like the .NET SDK's
+<code>TestHostNetFramework</code>, from which decompiling some methods would fail with a
+<code>NullReferenceException</code>. A library built for .NET Standard or the .NET Framework takes
+its framework from the first folder that holds it. For an assembly built for the .NET Framework, a
+library found nowhere but in the installed .NET's runtime folder is not read, since those are
+.NET's libraries and not the .NET Framework's: the answers name it as not loaded, and the remedy is to give the folder that holds the library, such as the package's
+or the application's, as an allow-root. So the remedy is always to make the right
 file the first one found:</p>
 <ul class="tight">
 <li><code>ILens could not load ExternalLib, Version=1.0.0.0</code>: no file of the library's name
@@ -846,8 +878,26 @@ code to decompile; ask the build the library runs as. find_methods and list_memb
 declarations alone and answer here.</code> <code>search_code</code> answers the same, with
 <code>no code to search</code>. The build the library runs as is the one the runtime loads, such
 as the library of the same name in the installed .NET's <code>shared</code> folder for a .NET
-reference pack. The questions that read declarations alone answer as for any assembly, and
-<code>compare</code> compares no body of a reference assembly and says so beneath its lists.</p>
+reference pack. <code>compare</code> compares no body of a reference assembly and says so beneath
+its lists.</p>
+<p>The questions that read declarations alone, <code>list_members</code>, <code>find_methods</code>
+and <code>find_types</code> whatever <code>accessibility</code> they are asked with, and
+<code>analyze</code> with <code>exposed_by</code>, <code>extension_methods</code>,
+<code>applied_to</code>, <code>overridden_by</code>, <code>implemented_by</code> or
+<code>implements</code>, answer as for any assembly and then end with one more line, so that an
+answer such as <code>No members</code> does not read as a fact about the library:</p>
+<pre><code>Not checked: what lies outside the public API, which a reference assembly can leave out; ask the build the library runs as</code></pre>
+<p>A compiler's reference assembly leaves out private members, and internal ones that are not
+virtual where the library grants no <code>InternalsVisibleTo</code>; a .NET reference pack also
+leaves out the types that are not public, with the overrides and implementations they hold. A
+publicized copy carries the same mark and keeps every member, which the line's "can" allows.</p>
+<p>For the same reason, an error that a type, a namespace or a member was not found, or that no
+overload matches a hint, ends on a reference assembly with <code>This assembly is a reference
+assembly, which can leave out what lies outside the public API; ask the build the library runs
+as.</code>, since a misspelled name reads alike. <code>compare</code>'s errors for a type or a
+namespace found in neither build name the builds that are reference assemblies: <code>A is a
+reference assembly, ...</code>, <code>B is a reference assembly, ...</code> or <code>A and B are
+reference assemblies, ...</code>.</p>
 
 <p id="conv-broken-code"><strong>Code that breaks off.</strong> The code of a method can break
 off inside an instruction, as a tool that guards an assembly against decompiling writes it on
@@ -876,6 +926,17 @@ is rejected too, such as <code>parameter_name</code> with a <code>kind</code> ot
 does not take is an error that names the parameter and what it takes, with every wrong value of a
 call in one answer, as here for a <code>find_types</code> call:</p>
 <pre><code>Error: ArgumentException: Invalid value 7 for argument 'accessibility'. Valid values: public, public_protected, all. Invalid value 1.5 for argument 'limit'. Expected an integer.</code></pre>
+<p>An empty text is an error for every text argument of every tool, also inside a list, such as
+an empty <code>member_name</code>, <code>namespace</code> or <code>regex</code>, since read as the
+argument left out it would answer another question, such as the whole type's code:
+<code>Invalid value "" for argument '&lt;name&gt;'. Expected a non-empty string; leave the argument
+out to leave it unset.</code> An empty text inside a list repeats the whole list as the value, as
+in <code>Invalid value ["int",""] for argument 'parameter_types'.</code>, and an empty text for a
+parameter with listed values, such as <code>kind</code>, gets that parameter's <code>Valid
+values:</code> sentence. A <code>parameter_types</code> text with a part that a trailing or
+doubled comma leaves empty, such as <code>"int, "</code>, is an error too, rather than a pattern that
+matches nothing: <code>parameter_types holds an empty pattern, as a comma with nothing after it or
+between two commas writes; give each parameter's type.</code></p>
 <p>A required parameter left out or null is <code>Missing required argument 'kind'.</code> An
 exact <code>type_name</code> or <code>namespace</code> that names nothing is an error too, not an
 empty answer; <code>analyze</code>, which answers about types the assembly only uses, ends its
@@ -990,6 +1051,10 @@ Not shown: 3 internal or private</code></pre>
 the line that counts them and names the settings that list them, as in
 <code>Not shown: 2 internal or private; accessibility all lists them</code>. See
 <a href="#conv-lists">lists</a>.</p>
+<p>On a reference assembly, the answer ends with the line <code>Not checked: what lies outside the
+public API, which a reference assembly can leave out; ask the build the library runs as</code>,
+after any <code>Not shown:</code> line, whatever <code>accessibility</code> is asked. See
+<a href="#conv-reference-assemblies">reference assemblies</a>.</p>
 <h4>Errors</h4>
 <ul class="tight">
 <li>Both <code>type_name</code> and <code>type_name_contains</code> given:
@@ -1070,6 +1135,11 @@ holds a class the compiler generated for a lambda:</p>
 Not shown: 1 internal or private, 1 compiler-generated; include_compiler_generated with accessibility all lists them</code></pre>
 <p>See <a href="#conv-lists">lists</a> for the header, the truncation line and the
 <code>Not shown:</code> line every listing tool shares.</p>
+<p>On a reference assembly, the answer ends with the line <code>Not checked: what lies outside the
+public API, which a reference assembly can leave out; ask the build the library runs as</code>,
+after any <code>Not shown:</code> line, whatever <code>accessibility</code> is asked: a .NET
+reference pack leaves out the types that are not public. See
+<a href="#conv-reference-assemblies">reference assemblies</a>.</p>
 <h4>Errors</h4>
 <ul class="tight">
 <li><code>namespace</code> names a namespace in which no type of the assembly lies, not even in a
@@ -1191,6 +1261,10 @@ header writes the member in full:
 The header, and each member a list names, is also written in full where one short name in it
 would stand for two classes, as
 <code>1 user of CallShapes.Namesakes.Teller.Convert(CallShapes.Namesakes.Alpha.Badge, CallShapes.Namesakes.Beta.Badge) [declared]:</code>.
+<code>used_by</code> and <code>uses</code> write a member that code names through a reference
+whose signature cannot be decoded with <code>(?)</code> for its parameters,
+<code>Shop.Grid.Fill(?)</code>, and no <code>parameter_count</code>, <code>parameter_types</code>
+or <code>return_type</code> hint picks it.
 A use inside a lambda, local function, iterator or async method is reported under the member it
 was written in, and a use inside an accessor under its property or event. In an F# assembly, a
 use inside a lambda, a closure, a sequence, task or object expression or an inner function F#
@@ -1293,14 +1367,20 @@ the address. Asked of <code>FieldAccess.dll</code>:</p>
 FieldAccess.Holder.BumpNumber()
 FieldAccess.Holder.FillNumber()
 FieldAccess.Holder.OverwriteNumber()
-FieldAccess.Holder.ParseNumber(string) (may write: passes it by ref to System.Int32.TryParse(string, ref int))
+FieldAccess.Holder.ParseNumber(string) (may write: passes it by ref to System.Int32.TryParse(string, out int))
 FieldAccess.Holder.SetThroughRefLocal(bool)</code></pre>
 <p>The <code>read_by</code> answer marks the same line <code>(may read: ...)</code>. The mark
-names the method as the compiled call writes it, with <code>ref</code> for every parameter passed
-by reference, so <code>TryParse</code>'s <code>out</code> parameter reads <code>ref int</code>
-there. A method that takes the field's address before its code breaks off is listed under both
+names the method with the keyword its declaration has for each parameter passed by reference, as
+<code>uses</code> writes it. Where ILens did not read the method's library, the mark writes
+<code>ref</code>, and the answer ends with the <code>Not checked: whether ref on a method of X is
+out, in or ref readonly; ...</code> line that <code>uses</code> ends with, for the marks its lines
+write; an answer on a property or a field-like event that reaches its backing field ends the same
+way. A method that takes the field's address before its code breaks off is listed under both
 questions too, marked <code>(may read: takes its address)</code> and <code>(may write: takes its
-address)</code>, since ILens cannot follow the address through such code. A
+address)</code>, since ILens cannot follow the address through such code. So is a method that
+takes the address in code past an opcode no version of .NET defines, which a tool that guards an
+assembly against decompiling can write; <code>read_by</code> and <code>assigned_by</code> read past
+such an opcode, so a load or store after it is found. A
 constant, a decimal constant included, cannot be asked about: the compiler copies its value into
 each place that uses it, so no instruction names it, and the question is an error that says so.
 For a value of an enum, the error points to <code>used_by</code> on the enum.</p>
@@ -1319,7 +1399,13 @@ consulted: <code>(via get_Level, set_Level)</code>, or for an event
 <code>(via add_Announced, remove_Announced, the subscriber list)</code>. On a property that has a
 backing field, the header of <code>read_by</code>, <code>assigned_by</code> and
 <code>used_by</code> names it after the accessors,
-<code>(via get_Level, set_Level, the backing field)</code>. <code>uses</code> is
+<code>(via get_Level, set_Level, the backing field)</code>. A member that reaches the backing field
+or the subscriber list only through code ILens cannot read, such as passing it by reference to
+another library's method or calling another library's method on it, is marked as the field's own
+answer marks it, <code>(may read: ...)</code>, <code>(may write: ...)</code> or, under
+<code>used_by</code>, <code>(may read or write: ...)</code>. C# code does this with an event's
+subscriber list, as <code>Interlocked.Exchange(ref Changed, null)</code> inside the event's class,
+and Visual Basic with an auto-property's field <code>_X</code>. <code>uses</code> is
 not offered on an event; <code>uses</code> on a method names the event whose subscriber list its
 code reads or writes, and the property whose backing field its code reads or writes outside the
 property's own accessors. Inside those accessors the field stays hidden as
@@ -1387,7 +1473,15 @@ type, and the <code>GetAwaiter</code> call an <code>await</code> compiles to are
 the <code>AwaitOnly</code> answer above, and <code>include_compiler_generated</code> lists them. A
 <code>GetAwaiter().GetResult()</code> the
 author writes in the same method, on an awaiter type one of its awaits uses, is left out with
-them; the rethrow an <code>await foreach</code> brings stays. A called method's parameter passed
+them; the rethrow an <code>await foreach</code> brings stays. In an F# assembly, <code>uses</code>
+on a function that runs a <code>task { }</code>, or other resumable code of FSharp.Core, likewise
+lists what its author wrote: the task builder's, the awaiter's and the state machine data's
+members and the <code>System.Exception</code> of the catch that fails the task are left out unless
+<code>include_compiler_generated</code> is set. A C++/CLI function whose parameters carry modopt
+markers is written with them, such as <code>PinHolder*
+modopt(System.Runtime.CompilerServices.IsConst)</code>, as <code>find_methods</code>,
+<code>list_members</code> and the other kinds write it, so a name copied from one answer reads the
+same in the next. A called method's parameter passed
 by reference is written with the keyword its declaration has, <code>out</code>, <code>in</code>
 or <code>ref readonly</code>; ILens looks for the declaration in the library the call names,
 where <code>decompile</code> looks for an assembly's references. Where it reads no declaration
@@ -1447,7 +1541,9 @@ compiler bound it, so an omitted argument shows the parameter's default; a value
 is the default is marked <code>(default)</code>. <code>non_default_only</code> keeps the other
 calls, and its header says how many of all calls they are, naming the default where every
 overload has the same: <code>4 of 6 calls to CallShapes.Repeats.Bell.Ring(int) pass times other
-than its default 1:</code>.</p>
+than its default 1:</code>. A header that lists no call is a sentence without a colon, such as
+<code>0 of 7 calls to X pass text other than its default null</code> where no call passes another
+value.</p>
 <p>A call longer than 300 characters is shortened: parts of it are written as <code>...</code>
 until it fits, first the bodies of its lambdas and anonymous methods, then the entries of its
 initializers, the largest first. An anonymous method keeps its parameters,
@@ -1489,8 +1585,9 @@ a sentence with the sum and the members beneath it. In a <code>Not shown:</code>
 count follows its name unless it is its one call, as in <code>: 2 of 3</code>. Each block is cut
 by <code>limit</code> on its own, and its
 sentence stays when the limit shows no member, so an empty answer is a proof of absence. Asked
-about the <code>true</code> operator, which a condition calls:</p>
-<pre><code>0 calls to CallShapes.Forms.Coin.op_True(Coin):
+about the <code>true</code> operator, which a condition calls, the header lists no call and so has
+no colon:</p>
+<pre><code>0 calls to CallShapes.Forms.Coin.op_True(Coin)
 Not shown: 1 call in 1 member, which the decompiled C# does not show as a call:
   CallShapes.Forms.Sums.IfSet(Coin)</code></pre>
 <p>The decompiled C# does not show as a call the creation of a delegate, the <code>true</code>
@@ -1503,7 +1600,7 @@ shows more calls in the decompiled C# than its IL holds:</code>. On a constructo
 setter, the answer keeps to calls and ends with a line that counts the attributes applied through
 the constructor or setting the property by name, as for a constructor of an attribute class of
 <code>ExternalUser.dll</code>: <code>Not shown: 9 uses as an attribute; used_by lists
-them</code>.</p>
+them</code>. For one use the line ends <code>used_by lists it</code>.</p>
 <p><strong>Overrides.</strong> <code>overridden_by</code> lists the members that override the one
 asked about, directly or through further overrides, an override that returns a more specific type
 included; an override of a member declared anew with <code>new virtual</code> stands under that
@@ -1527,6 +1624,16 @@ call whose compiled form names the override itself stands in the list above it. 
 declaration lies in another assembly, the line says so, and <code>call_sites</code> cannot count
 the calls made through it: <code>Override: code can call the ExternalLib.Widget member it
 overrides instead, which another assembly defines, so those calls are not counted here.</code></p>
+<p>In a library the F# compiler wrote, an F# class's abstract member, with a default or without
+one, is the member that introduces its slot: its own answers carry no <code>Override:</code> line,
+and <code>call_sites</code> on an override of it lists the calls through the member whose
+receiver's type is the override's class or derives from it, under an <code>Override:</code> line
+that names the member. <code>overridden_by</code> on such a property, and on its accessor, also
+lists the override an F# object expression writes as a method without a property row, such as
+<code>Use.make@42.get_Value()</code>, each such class once; since the object expression's class is
+generated, it needs <code>include_compiler_generated</code>. A C# interface's explicit
+implementation of a base interface member is not read as an override of a
+<code>System.Object</code> member, so its answers carry no <code>Override:</code> line.</p>
 <p><strong>Interfaces.</strong> <code>implements</code> lists the interface members a method,
 property, event or accessor implements, also of interfaces another assembly or the core library
 defines; an accessor is answered with the interface's accessor. <code>implemented_by</code> on an
@@ -1592,14 +1699,23 @@ Version=1.0.0.0</code>, or <code>more interface members</code> where some were f
 <p><strong>Extension methods.</strong> <code>extension_methods</code> lists the extension methods
 whose receiver is the type, passed by value or by <code>ref</code>, <code>in</code> or
 <code>ref readonly</code>: every static method marked as an extension method, in a C# static
-class, a Visual Basic module or an F# class, for a type of another assembly as well. It lists the
-type's own, not those for its base types. A method whose receiver is a type parameter is listed
+class, a Visual Basic module or an F# class, for a type of another assembly as well. Beside them
+it lists the methods the compiler made of a C# 14 extension block's property accessors and static
+members, such as <code>GaugeExtensions.get_Doubled(Gauge)</code> and
+<code>GaugeExtensions.Empty()</code>. Asked through the type the block extends by the name of a
+block's property,
+the not-found error ends with its accessors' methods. It lists the type's own, not those for its
+base types. A method whose receiver is a type parameter is listed
 under each type its constraints name, and one whose constraints name no type under
 <code>System.ValueType</code> for a struct constraint and <code>System.Object</code> otherwise.
 <code>type_name</code> takes an array type here as C# writes it, such as <code>byte[]</code>,
-<code>int[,]</code> or <code>int[][]</code>, and the list holds the methods for exactly that array
-and for an array of a type parameter the array fits; a method for an interface,
-<code>System.Array</code>, <code>object</code> or a type parameter itself stays under that type.
+<code>int[,]</code> or <code>int[][]</code>, and the list holds the methods for exactly that array,
+for an array of a type parameter the array fits, and for a span the array converts to, as C# 14
+converts an array for a receiver: asked of .NET 10's <code>System.Private.CoreLib</code>,
+<code>int[]</code> lists 187 methods, <code>MemoryExtensions</code>' methods for
+<code>Span&lt;T&gt;</code> and <code>ReadOnlySpan&lt;T&gt;</code> among them. An array of two
+dimensions converts to no span. A method for an interface, <code>System.Array</code>,
+<code>object</code> or a type parameter itself stays under that type.
 A receiver written <code>nint[]</code> or <code>dynamic[]</code> counts for
 <code>System.IntPtr[]</code> or <code>object[]</code>. Asked of <code>CallShapes.dll</code>:</p>
 <pre><code>3 extension methods for System.Byte[]:
@@ -1745,14 +1861,22 @@ without <code>member_name</code>: <code>parameter_count, parameter_types and ret
 method overload, so they need member_name.</code></li>
 <li>On a member of a type from another assembly: <code>uses</code>, <code>Analysis kind 'uses'
 reads the member's body, which is in the assembly that defines ExternalLib.Widget, not in this
-one. Analyze that assembly instead.</code>, and <code>implements</code>, which needs the class
-that declares the member; <code>call_sites</code>, <code>Analysis kind 'call_sites' is not
+one. Analyze that assembly instead.</code>, and <code>implements</code>, <code>Analysis kind
+'implements' needs the class that declares the member, which is in the assembly that defines
+ExternalLib.Widget, not in this one. Analyze that assembly instead.</code>;
+<code>call_sites</code>, <code>Analysis kind 'call_sites' is not
 available on a member of ExternalLib.Widget, which this assembly does not define; 'used_by' lists
-what uses it.</code>; <code>overridden_by</code> and <code>implemented_by</code>, since an
-override or implementation in this assembly leaves no reference to the member it overrides or
-implements; a type-only kind, <code>Analysis kind 'instantiated_by' is valid only for a type;
+what uses it.</code>; <code>overridden_by</code> and <code>implemented_by</code>,
+<code>Analysis kind 'overridden_by' is not available on a member of ExternalLib.Widget, which this
+assembly does not define: an override or implementation here leaves no reference to the member it
+overrides or implements.</code>; a type-only kind, <code>Analysis kind 'instantiated_by' is
+valid only for a type;
 omit member_name to analyze ExternalLib.Widget itself.</code> A hint for a name the assembly
-references only as a field, property or event, or only as a setter attributes use, is refused,
+references only as a field, property or event is refused with <code>Member '...' on ... is
+referenced here only as a property, not as a method; parameter_count, parameter_types and
+return_type select a method overload, so omit them.</code>, and one for a setter only attributes
+use with <code>'...' on ... is known here only from the attributes that set ... by name, which hold
+no parameter list to select by; omit parameter_count, parameter_types and return_type.</code>;
 and a name that finds several overloads or several kinds of member is an error listing them.</li>
 <li>An array type with a question other than <code>extension_methods</code> or one with
 <code>member_name</code>: <code>byte[] is an array type, which only analyze with kind
@@ -1767,8 +1891,9 @@ that name</code>, with the clause above where the element's library was not read
 <code>This assembly is a reference assembly, which holds a library's declarations without their
 code, so 'used_by' cannot be answered from it; ask the build the library runs as. exposed_by,
 extension_methods, applied_to, overridden_by, implemented_by and implements read declarations
-alone and answer here.</code> See <a href="#conv-reference-assemblies">reference
-assemblies</a>.</li>
+alone and answer here.</code> Those six kinds answer and end with the line <code>Not checked: what
+lies outside the public API, which a reference assembly can leave out; ask the build the library
+runs as</code>. See <a href="#conv-reference-assemblies">reference assemblies</a>.</li>
 <li><code>instantiated_by</code>, <code>exposed_by</code> or <code>applied_to</code> on an
 assembly that names a reference or a module by anything but a file name, or whose
 <code>.deps.json</code> names a folder outside the NuGet package folders, is a link, is not valid
@@ -1828,14 +1953,14 @@ the scan could not read, and a line with one that the scan found more than once 
 nullable value type, as in <code>int?</code>, marks nothing unread. Nothing found:
 <code>No dependencies</code>.</p>
 <p><strong>Patches.</strong> The patch kinds are <code>Prefix</code>, <code>Postfix</code>,
-<code>Transpiler</code>, <code>Finalizer</code> and <code>ReversePatch</code>, found as Harmony
-finds them: by the method's exact name or by its marker attribute, such as
+<code>Transpiler</code>, <code>Finalizer</code> and <code>ReversePatch</code>, and the inner kinds
+below, found as Harmony finds them: by the method's exact name or by its marker attribute, such as
 <code>[HarmonyPrefix]</code>. A class counts as a patch class when it carries
 <code>[HarmonyPatch]</code>, has a <code>TargetMethod</code> or <code>TargetMethods</code>, or has
 a method carrying a <code>[HarmonyPatch]</code> of its own. Patches applied through
-<code>PatchProcessor</code>, Harmony 2.4's inner prefixes and postfixes, and a delegate type's
-attributes give no patch line. <code>Unapplied</code> stands in place of the patch kind for a
-target named where Harmony applies no patch: the target of a method whose own
+<code>PatchProcessor</code> and a delegate type's attributes give no patch line.
+<code>Unapplied</code> stands in place of the patch kind for a target named where Harmony applies
+no patch: the target of a method whose own
 <code>[HarmonyPatch]</code> names one but whose name and attributes make it no patch method, and,
 for a class without a patch method, what its <code>TargetMethod</code> gives or else its own
 attribute's target:</p>
@@ -1871,6 +1996,26 @@ out: the calling member, or the caller or construction its values come through. 
 <code>Search</code> form marks a target found by a search, as above.</td></tr>
 </tbody>
 </table>
+<p><strong>Inner patches.</strong> An inner patch patches one use of a member inside its target
+rather than the whole target. A method named <code>InnerPrefix</code>, <code>InnerPostfix</code>
+or <code>InnerFinalizer</code>, or a prefix, postfix or finalizer that carries Harmony 3.0's
+<code>[HarmonyInfix]</code>, is listed with its own kind:
+<code>InnerPrefix Shop.Till.Open &lt;- Patches.TillPatch.Prefix [Attribute]</code>. Beside it, the
+member whose use inside the target it patches gets a line of its own, labeled <code>Infix</code>
+and read from <code>[HarmonyInfix]</code>:</p>
+<pre><code>Method Shop.Till.Count(int) &lt;- Patches.TillPatch.Prefix [Infix]
+Field Shop.Till.limit &lt;- Patches.TillPatch.Prefix [InfixRead]
+Member ? &lt;- Patches.TillPatch.InnerPrefix [Infix]</code></pre>
+<p>A method is written with its parameter types; a getter or setter as <code>get_X</code> or
+<code>set_X</code>, with an indexer's index types and its setter's value as <code>?</code>, as in
+<code>set_Item(int, ?)</code>; and a constructor as <code>.ctor(...)</code>. A field gives a
+<code>Field</code> line labeled <code>InfixRead</code> or <code>InfixWrite</code>, and a constant
+gives none. An inner patch without <code>[HarmonyInfix]</code> names no member, so its line reads
+<code>Member ?</code>. An inner patch's <code>___name</code> parameter is labeled
+<code>Injected</code> as any patch's is, but names a field of the class whose member it patches
+the use of, <code>Field Shop.Counter.total &lt;- Patches.TillPatch.Prefix [Injected]</code>, or,
+with Harmony 3.0's <code>[HarmonyOuter]</code> on the parameter, a field of the class it patches.
+Its delegate parameters name the methods their types name, as any patch's do.</p>
 <p><strong>Fields.</strong> A <code>Field</code> line names a field the assembly looks up by
 reflection, names in a transpiler, or takes from Harmony as a patch parameter. Lookups are read in
 every class of the assembly, such as the static holders mods keep their field references in, not
@@ -1901,9 +2046,12 @@ overloads</td></tr>
 field</td></tr>
 <tr><td><code>Injected</code></td><td>A <code>___name</code> parameter of a prefix, postfix or
 finalizer, applied by attribute or by a <code>Harmony.Patch</code> call, through which Harmony
-hands the patch a field. It is listed on each class the patch targets; Harmony looks the field up
+hands the patch a field. It is listed on each class the patch targets, or for an inner patch as
+described under <em>Inner patches</em>; Harmony looks the field up
 in the class that declares the patched method, which differs when that method is inherited.
 <code>___</code> followed by digits names a field by its index and prints <code>?</code>.</td></tr>
+<tr><td><code>InfixRead</code>, <code>InfixWrite</code></td><td>A field an inner patch's
+<code>[HarmonyInfix]</code> names as read or written</td></tr>
 </tbody>
 </table>
 <p><strong>Members looked up.</strong> A <code>Method</code>, <code>Property</code>,
@@ -1976,6 +2124,8 @@ lambda calls</td><td><code>Method T.M(int)</code>, the overload the lambda calls
 <code>CodeInstruction.Call</code>, by class and name, as <code>"Namespace.Type:Method"</code>
 text, or in a lambda written at the call; <code>CodeMatch.Calls</code> and <code>new
 CodeMatch(...)</code> in such a lambda</td><td><code>Method T.M</code></td></tr>
+<tr><td><code>Infix</code></td><td>The member an inner patch's <code>[HarmonyInfix]</code>
+names</td><td><code>Method T.M(int)</code>, or <code>Member ?</code> without the attribute</td></tr>
 <tr><td><code>Injected</code>, <code>HarmonyDelegate</code></td><td>A delegate patch parameter;
 <code>AccessTools.HarmonyDelegate&lt;T&gt;()</code></td><td><code>Method T.M</code></td></tr>
 <tr><td><code>GetMethodByModuleAndToken</code></td><td><code>AccessTools.GetMethodByModuleAndToken</code>,
@@ -2014,7 +2164,10 @@ from <code>typeof</code>; from text, as in <code>"Namespace.Type:Member"</code>,
 <code>Traverse.CreateWithType</code>, as the class <code>typeof</code> would give where exactly
 one assembly ILens loads defines that full name or the text qualifies the name with the assembly
 that defines it, and otherwise by the name as written; from
-<code>AccessTools.Inner</code> or <code>GetNestedType</code> for a nested class; and from
+<code>AccessTools.Inner</code> or <code>GetNestedType</code> for a nested class, which is the
+nested class's definition also where the code asks a construction, as the runtime gives it:
+<code>AccessTools.Inner(typeof(Box&lt;int&gt;), "Lid")</code> names <code>Box&lt;&gt;.Lid</code>,
+also for a class the scan cannot look into; and from
 <code>GetType()</code> on the calling object, read as the class that declares the calling member.
 It follows a value back to where the assembly writes it: through locals, through a helper's
 parameters to each call of the helper, through the fields of a patch object to each place that
@@ -2033,7 +2186,14 @@ generic class named without type arguments by its name alone and a class nested 
 its own name, <code>HarmonyMod.TargetN.Part.Join(Part)</code>. A type
 the code makes with <code>MakeByRefType</code> is written <code>ref int</code>, since Harmony
 binds it to a parameter passed by <code>ref</code>, <code>out</code> or <code>in</code> alike:
-<code>Prefix System.Int32.TryParse(string, ref int)</code>. A generic method made for type
+<code>Prefix System.Int32.TryParse(string, ref int)</code>. A patch attribute's argument kinds
+<code>Ref</code> and <code>Out</code> write the parameter <code>ref T</code> the same way, and
+<code>Pointer</code> writes <code>T*</code>: <code>Prefix Shop.Till.Fill(ref int)</code>. A type
+named as text that ends in <code>&amp;</code>, such as
+<code>Type.GetType("System.Int32&amp;")</code>, reads <code>ref int</code>. A lambda's method,
+through <code>SymbolExtensions.GetMethodInfo</code> or a transpiler helper's lambda, carries the
+keyword each parameter is passed by, <code>Method Shop.Till.TryCount(string, out int)</code>, so
+the line names that overload and not one that takes the value. A generic method made for type
 arguments carries them, <code>Postfix HarmonyMod.TargetL.Parse&lt;int&gt;</code>, with
 <code>?</code> for one the scan cannot read, whether <code>MakeGenericMethod</code>,
 <code>AccessTools.Method</code>'s generics argument or a <code>GetMethodInfo</code> lambda makes
@@ -2068,8 +2228,16 @@ member is written <code>?.name</code> or <code>Class.?</code> when one part is u
 <code>?</code> when both are; a field name a helper takes from its callers gets a line of its own,
 <code>?.name</code> while the class stays unread. A <code>Harmony.Patch</code> call the IL shows
 but the decompiled code does not prints <code>? ? &lt;- ? [PatchCall in X]</code>, and such a
-field lookup a <code>Field ?</code> line. Two arguments of one call that each have several values
-are not paired, and the call reads as <code>?</code>. A <code>TargetMethod</code>'s targets are
+field lookup a <code>Field ?</code> line. A call that names a row the file lacks does not stop the
+scan: the lookups after it are listed, with <code>?</code> where the decompiler cannot read the
+method. Two arguments of one call that each have several values are not paired, and the call
+reads as <code>?</code>. Within the list of parameter types a lookup passes, one entry with
+several types gives a line for each, so
+<code>new[] { typeof(string), wide ? typeof(long) : typeof(int) }</code> gives
+<code>Method System.Convert.ToString(string, int)</code> and
+<code>Method System.Convert.ToString(string, long)</code>; where two or more entries have several
+types, each of them reads <code>?</code>, <code>Method System.Math.Max(?, ?)</code>, since which
+goes with which is not known. A <code>TargetMethod</code>'s targets are
 the values it returns or yields: one it cannot read adds a <code>?</code> line beside the targets
 it reads, so an incomplete list says so, while a lookup that only serves a condition counts for
 nothing. A lookup given a <code>FieldInfo</code> or <code>MethodInfo</code> prints nothing of its
@@ -2169,6 +2337,10 @@ enum without constants answers
 <code>No members of public enum CallShapes.Defaults.Blank</code> followed by
 <code>Not shown: 1 compiler-generated; include_compiler_generated lists it</code>, the field every
 enum keeps its value in. See <a href="#conv-lists">lists</a>.</p>
+<p>On a reference assembly, whatever <code>accessibility</code> asks for, the answer ends, after
+any <code>Not shown</code> line, with
+<code>Not checked: what lies outside the public API, which a reference assembly can leave out; ask the build the library runs as</code>.
+See <a href="#conv-reference-assemblies">reference assemblies</a>.</p>
 <p><strong>The heading.</strong> The header writes the type's accessibility, modifiers, kind and
 name, its base types, the <code>in</code> or <code>out</code> of a variant type parameter and the
 conditions on the type's own type parameters, as in
@@ -2191,8 +2363,19 @@ assembly was not read, <code>public const decimal Price = 1.25m</code>,
 <code>public const int Most = int.MaxValue</code>. A name that C# reads as a keyword carries the
 <code>@</code> C# declares it with, <code>public Lever(bool @switch)</code>. An override reads
 <code>override</code>, also one that returns a more specific type than the member it overrides,
-<code>public override Letter Copy()</code>, and an abstract one <code>abstract override</code>. An
-accessor shows its own accessibility where it differs from the property's, and
+<code>public override Letter Copy()</code>, and an abstract one <code>abstract override</code>. In
+a library the F# compiler wrote, whose members carry no mark that they start a new slot, a member
+counts as an override only where a base class has a virtual member of its name and parameters, as
+the runtime reads it. So an F# class's abstract member reads as C# writes it,
+<code>public virtual int Area { get; }</code> with a default implementation and
+<code>public abstract int Value { get; }</code> without one, and an F# struct's interface members
+carry no <code>override</code>. A method whose code lies outside the assembly by its own flags, a
+<code>DllImport</code>, an internal call to the runtime or native code, has <code>extern</code>, as
+C# declares it, and so has a property or event whose accessors all are such methods. A delegate's
+methods get no <code>extern</code>, and neither does a method whose body was merely left out, as in
+a reference assembly or a copy whose bodies were removed. A parameter without a name, as in an F#
+library or a C++/CLI function, is written as its type alone, <code>GetTag(FSharpOption&lt;T&gt;)</code>.
+An accessor shows its own accessibility where it differs from the property's, and
 <code>init</code> where it is one. An enum lists its constants,
 <code>public const Pace Slow = 1</code>. A member inherited from a base type is marked
 <code>[from Base]</code> after its line, and an obsolete one <code>[Obsolete]</code> before it:
@@ -2421,7 +2604,9 @@ whose own body only calls Burst's wrapper, it is Burst's copy of its code,
 <code>X$BurstManaged</code>, which holds the code Burst compiles, and which the C# view of
 <code>compare</code> shows in the method's place instead. For an F# function, it is the code
 of its lambdas, closures, sequence, task and object expressions and inner functions. An extension
-method and an accessor asked for by its IL name, such as <code>get_X</code>, get the same. C#'s
+method and an accessor asked for by its IL name, such as <code>get_X</code>, get the same, and an
+F# property or event asked for by its name shows the code F# writes apart from its accessors, such
+as an object expression's or a lambda's class, after its declaration, each part once. C#'s
 lambdas and state machines add nothing, since the decompiler writes them into the method. Asked of
 <code>FSharpCode.dll</code>, a test assembly, for <code>viaLambda</code> on
 <code>FSharpCode.Shapes</code>:</p>
@@ -2438,6 +2623,10 @@ public override int Invoke(int x)
 {
 	return inLambda(x);
 }</code></pre>
+<p><strong>F# members.</strong> The decompiled code writes an F# class's abstract member as
+<code>virtual</code> or <code>abstract</code>, and an F# struct's interface members without
+<code>override</code>, since F# marks none of its members as introducing a slot. The constraints
+on the type parameters of a generic F# method that introduces its slot are left out.</p>
 <p><strong>Where a member was found.</strong> When the type asked about does not declare the
 member, the comment ends with a mark. <code>[inherited from X]</code> names the base class that
 declares it, or the base interface where the type asked about is an interface. <code>[extension method on X]</code> marks an extension method found from the type
@@ -2474,8 +2663,18 @@ public static void Boil(this Kettle kettle)
 	((Appliance)kettle).Plug();
 }</code></pre>
 <p>Give the folder that holds the library as an allow-root, and the line goes; the line's other
-reasons are under <a href="#conv-other-assemblies">types from other assemblies</a>. A member that
-a base type from another assembly declares, <code>System.Object</code> included, is not
+reasons are under <a href="#conv-other-assemblies">types from other assemblies</a>.</p>
+<p>Where the code calls a method of a library ILens did not find, or of a class that does not
+declare the method as called, the decompiler writes each argument passed by reference with
+<code>ref</code>, or with the keyword of another library's method of the same name and signature,
+and the code cannot show which. The code then ends with a comment line for each such class,
+<code>// Not checked: whether the keyword of an argument passed by reference to a method of
+&lt;class&gt; is the one it declares; &lt;reason&gt;</code>, the reason as <code>analyze</code>'s
+<code>uses</code> gives it, such as <code>ILens could not load &lt;library&gt;</code>. This holds
+for a method, a property, an event, a whole type and an extension method; a field's declaration
+gets none. Giving the library's folder as an allow-root removes the line, and the code writes the
+keyword the method declares.</p>
+<p>A member that a base type from another assembly declares, <code>System.Object</code> included, is not
 decompiled here: the error names the file that holds it.</p>
 <p><strong>A whole type.</strong> A top-level type comes with its using lines, its namespace and
 its nested types. A nested type comes alone, under a comment that names it,
@@ -2534,7 +2733,9 @@ constructor is named '.cctor'</code>, <code>; its indexer is named Entry: ...get
 parameters no method has, or that a base class ILens could not load was not searched. For the
 name of a property of a C# 14 extension block, which the class holds only as the methods the
 compiler made of its accessors, the message ends with those methods, the ones to ask instead:
-<code>; Doubled is a property of an extension block: ...get_Doubled(Gauge)</code>. A method of an
+<code>; Doubled is a property of an extension block: ...get_Doubled(Gauge)</code>, and asked
+through the type the block extends, <code>; Doubled is a property of an extension block for it:
+...get_Doubled(Gauge)</code>. A method of an
 extension block is found by its own name.</li>
 <li>No member of the name through an array type: <code>Member 'Nope' not found on
 System.Int32[]: no public instance member of System.Array or System.Object and no extension
@@ -2742,10 +2943,15 @@ an instruction, see <a href="#conv-broken-code">code that breaks off</a>, its de
 at the break, so a line past it is not there to match, and the answer ends with the line that
 names such methods. Both lines also stand under an empty answer, so an answer without them covers
 the whole scope.</p>
+<p>Where a matching line passes an argument by reference and its type calls a method of a library
+ILens did not find, or of a class that does not declare the method as called, the keyword the
+decompiler writes for that argument may not be the one the method declares, as under
+<a href="#tool-decompile"><code>decompile</code></a>. The answer then ends with a line for each
+such class: <code>Not checked: whether the keyword of an argument passed by reference to a method
+of &lt;class&gt; is the one it declares; &lt;reason&gt;</code>.</p>
 <h4>Errors</h4>
 <ul class="tight">
 <li>Both scopes given: <code>type_name and namespace are two scopes; give one of them.</code></li>
-<li>An empty pattern: <code>regex is empty.</code></li>
 <li>A pattern .NET cannot parse, answered with .NET's message, which names the position:
 <code>Error: RegexParseException: Invalid pattern 'catch (' at offset 7. Not enough )'s.</code></li>
 <li>A pattern with a lookaround or a backreference that takes longer than one second on one line:
@@ -2901,11 +3107,14 @@ brackets, as in <code>~ public int Depth { get; } → public int Depth { get; se
 ~ public int Sum(int[] values) → public int Sum(params int[] values)</code></pre>
 <p>The declaration line is the one <a href="#tool-list_members"><code>list_members</code></a>
 prints, so everything it shows counts: accessibility, static, virtual, abstract, sealed, override,
-readonly, volatile, const, params, <code>this</code> before an extension method's first
+readonly, volatile, const, extern, params, <code>this</code> before an extension method's first
 parameter, the names of parameters and type parameters, the conditions on a method's type
 parameters, a parameter's default value, as in <code>~ public void Open(int width = 5) → public
 void Open(int width = 6)</code>, an accessor's own accessibility, <code>set</code> or
-<code>init</code>, and an accessor gained or lost. A renamed parameter matters to a Harmony
+<code>init</code>, and an accessor gained or lost. <code>extern</code> and a parameter without a
+name are written as <code>list_members</code> writes them, so a method that became an internal
+call to the runtime reads <code>~ public abstract void Open() → public extern void
+Open()</code>. A renamed parameter matters to a Harmony
 patch, whose parameters bind to the patched method's by name. An attribute the line does not show
 is not compared.</p>
 <p>A constant whose value changed shows both values, and one whose type changed is a removal and
@@ -3060,13 +3269,14 @@ neither build is no pair of equal bodies: the line ends <code>— neither assemb
 it: abstract in A, extern in B.</code>, with each build's reason, abstract, extern or provided by
 the runtime, where its metadata gives one. A method only one build has is the whole difference, so its
 code follows a line that says which build has it:
-<code>// BaseShift.Generated.Renumbered.Inserted(int) → long — only B has it.</code> A method of
-<code>System.Object</code> that another assembly defines counts as none of the type's own, so an
-override of <code>ToString</code>, <code>Equals</code> or <code>GetHashCode</code> that only one
-build declares is answered as only that build's, with its code: <code>//
+<code>// BaseShift.Generated.Renumbered.Inserted(int) → long — only B has it.</code> A method of a
+base class another assembly defines, such as <code>System.Object</code> or, for a struct,
+<code>System.ValueType</code>, counts as none of the type's own, so an override of
+<code>ToString</code>, <code>Equals</code> or <code>GetHashCode</code> that only one build declares
+is answered as only that build's, with its code: <code>//
 BaseShift.Modifiers.Point.ToString() → string — only B has it.</code> for a class that B makes a
-record. A name of <code>System.Object</code> that neither build declares is answered with the
-error that names <code>System.Object</code>'s file.</p>
+record, and likewise for a struct that B makes a record struct. A name of such a base class that
+neither build declares is answered with the error that names the base class's file.</p>
 <p>Where the member's declaration changed, its two declarations come first, in a line of the
 member list's form, before the verdict, the diff or a constant's values, since none of them shows
 the declaration. For an accessor, the line is its property's or event's, which alone can show
@@ -3206,8 +3416,8 @@ analyze with kind 'extension_methods' and decompile, analyze and compare with me
 <code>... is a field, which has no body; ...</code> or <code>... is a property; compare its
 accessors, ...</code>, described above under fields, properties and events.</li>
 <li>Neither build has a member of the name, the overload lookup fails, two base interfaces that do
-not derive from one another declare the name, or the name means a member of
-<code>System.Object</code> that neither build declares: the messages of
+not derive from one another declare the name, or the name means a member of a base class another
+assembly defines, such as <code>System.Object</code>, that neither build declares: the messages of
 <a href="#tool-decompile"><code>decompile</code></a>, from A unless only B has the type or a member
 of the name; with a hint, from A whenever A has the type.</li>
 </ul>
@@ -3254,8 +3464,9 @@ links or junctions: ...</code>.</p>
 <code>..</code> components.</p>
 
 <h4><code>Assembly file does not exist: ...</code> or <code>Assembly path is empty.</code></h4>
-<p>The path is inside a root but names no file, or no path was given. Check the spelling and that
-the build actually produced the assembly.</p>
+<p>The path is inside a root but names no file, or it holds only spaces; an empty path gets the
+empty-text error described under <a href="#conv-strict">Strict arguments</a>. Check the spelling
+and that the build actually produced the assembly.</p>
 
 <h4><code>&lt;path&gt; is not a .NET assembly: it holds no .NET metadata, as a native library does.</code>, <code>&lt;path&gt; is not a .NET assembly ILens can read: Unknown file format.</code> or <code>&lt;path&gt; is not a .NET assembly: it holds metadata alone, as a program database does.</code></h4>
 <p>The file is not a .NET assembly: the first message comes for a native DLL or executable, the
@@ -3292,7 +3503,8 @@ text that is no whole number for <code>limit</code>; or a required parameter lef
 null. The message names each such parameter of the call and what it takes: <code>Valid values:
 ...</code> with the listed names, or <code>Expected an integer.</code>, <code>Expected an integer
 of at most 2147483647.</code> or <code>Expected an integer of at least -2147483648.</code> for a
-whole number beyond that range, <code>Expected a string.</code>, <code>Expected true or
+whole number beyond that range, <code>Expected a string.</code>, <code>Expected a non-empty
+string; leave the argument out to leave it unset.</code> for an empty text, <code>Expected true or
 false.</code>, <code>Expected a list of strings.</code> or <code>Expected a list of: ...</code>. A
 value with exactly one reading is taken without an error, see
 <a href="#tools-values">Tool reference</a>.</p>
@@ -3304,6 +3516,15 @@ build the mod runs as; the messages of <code>analyze</code>, <code>decompile</co
 <code>search_code</code> also name the questions that read declarations alone and answer on this
 assembly. See
 <a href="#conv-reference-assemblies">Reference assemblies</a>.</p>
+<p>On a reference assembly, the messages <code>Type not found: ...</code>, <code>Namespace not
+found: ...</code>, <code>Member '...' not found ...</code> and <code>No overload of '...'
+...</code> below end with <code>This assembly is a reference assembly, which can leave out what
+lies outside the public API; ask the build the library runs as.</code>, since a misspelled name
+and one such an assembly left out read alike. <code>compare</code>'s <code>Type '...' not found in
+either assembly.</code> and <code>Namespace not found in either assembly: ...</code> end with the
+same sentence of the builds that are reference assemblies: <code>A is a reference assembly,
+...</code>, <code>B is a reference assembly, ...</code> or <code>A and B are reference assemblies,
+...</code>.</p>
 
 <h4><code>Type not found: ...</code></h4>
 <p>No type the assembly defines, references or forwards has that name. The message ends with the
@@ -3378,7 +3599,9 @@ are CallShapes.Namesakes.Store.Run(), CallShapes.Namesakes.Store.Run&lt;T&gt;()<
 brackets whose count of type parameters fits no method of the name. For the name of a property of
 a C# 14 extension block, which the class holds only as the methods the compiler made of its
 accessors, the message ends with those methods, the ones to ask instead: <code>; Doubled is a
-property of an extension block: ...get_Doubled(Gauge)</code>. When the search stopped at a
+property of an extension block: ...get_Doubled(Gauge)</code>, and asked through the type the block
+extends, <code>; Doubled is a property of an extension block for it: ...get_Doubled(Gauge)</code>.
+When the search stopped at a
 base class ILens could not read, the message says <code>the base types ILens could load</code>
 and ends with the class and the reason, as in <code>ExternalUser.dll</code> without the folder of
 <code>ExternalLib.dll</code> among the allow-roots:</p>
@@ -3478,6 +3701,10 @@ the message is this one. Asked of the test assembly <code>InterfaceShapes.dll</c
 <h4><code>parameter_count (N) contradicts parameter_types.Length (M).</code></h4>
 <p>Both overload hints were given and disagree on the number of parameters. Pass one of them, or
 make them agree.</p>
+
+<h4><code>parameter_types holds an empty pattern, as a comma with nothing after it or between two commas writes; give each parameter's type.</code></h4>
+<p>A <code>parameter_types</code> text such as <code>"int, "</code> or <code>"int,, string"</code>
+leaves a part empty. Remove the extra comma, or write the missing type.</p>
 
 <h4><code>parameter_count, parameter_types and return_type select a method overload, so they need member_name.</code></h4>
 <p>An overload hint was given to <code>decompile</code>, <code>analyze</code> or
@@ -3651,7 +3878,7 @@ instructions.</p>
 
 <h2 id="colophon">Version, source, license</h2>
 
-<p>This guide documents <strong>ILens 14</strong>. Source and issue tracker:
+<p>This guide documents <strong>ILens 15</strong>. Source and issue tracker:
 <a href="https://github.com/tadis174/ILens">github.com/tadis174/ILens</a>.</p>
 
 <p>ILens is released under the MIT License; the full text ships as <code>LICENSE</code> beside

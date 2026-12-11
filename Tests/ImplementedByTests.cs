@@ -250,6 +250,22 @@ public sealed class ImplementedByTests
         Assert.Equal(expected, await Analyze(_shared.Client, _interfaceShapesPath, typeName, memberName, kind));
     }
 
+    // The C# compiler writes IBufferedFeed's explicit implementations of IFeed's members without the
+    // new-slot flag, as it writes an override, and an interface has no base class whose member they
+    // could override, so their answers name the interface member they implement and no member they
+    // override.
+    [Theory]
+    [InlineData("InterfaceShapes.IFeed.Open", "call_sites",
+        "No calls to InterfaceShapes.IBufferedFeed.InterfaceShapes.IFeed.Open()\n" +
+        "Implementation: code can call InterfaceShapes.IFeed.Open() instead; ask about that member for its uses.")]
+    [InlineData("InterfaceShapes.IFeed.Count", "used_by",
+        "No users of InterfaceShapes.IBufferedFeed.InterfaceShapes.IFeed.Count [declared] (via InterfaceShapes.IFeed.get_Count)\n" +
+        "Implementation: code can call InterfaceShapes.IFeed.Count instead; ask about that member for its uses.")]
+    public async Task AnInterfacesExplicitImplementation_OverridesNothing(string memberName, string kind, string expected)
+    {
+        Assert.Equal(expected, await Analyze(_shared.Client, _interfaceShapesPath, "InterfaceShapes.IBufferedFeed", memberName, kind));
+    }
+
     // The InterfaceShapes fixture's IStencil declares members no class can implement: a static
     // property and method that are neither abstract nor virtual, a sealed method, property and
     // event and a private method. Stencil has the interface and declares a public member of each

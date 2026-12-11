@@ -62,8 +62,9 @@ public static class AnalyzeTool
             throw new ArgumentException(
                 $"{nameof(parameter_name)} and {nameof(non_default_only)} apply only to kind " +
                 $"'{AnalysisKind.CallSites.ToSchemaName()}'.");
-        // call_sites reports a call in generated code under the member written in source, so the
-        // switch has nothing to add there.
+        // call_sites lists every call under the member the decompiled code shows it in, the member
+        // around a C# lambda and the generated one that holds F# or Burst code alike, so that a
+        // zero proves there is none; leaving generated members out would break that.
         if (kind == AnalysisKind.CallSites && include_compiler_generated)
             throw new ArgumentException(
                 $"{nameof(include_compiler_generated)} does not apply to kind " +
@@ -104,12 +105,12 @@ public static class AnalyzeTool
                 if (kind != AnalysisKind.ExtensionMethods)
                     throw SymbolResolver.ArrayNotTaken(type_name);
                 var (methods, notCheckedMethods) = resolver.ArrayExtensionMethods(array);
-                return FormatAnswer(kind, array.Display, methods, include_compiler_generated, limit) +
-                    (notCheckedMethods is null ? "" : "\n" + notCheckedMethods);
+                return Ended(FormatAnswer(kind, array.Display, methods, include_compiler_generated, limit) +
+                    (notCheckedMethods is null ? "" : "\n" + notCheckedMethods));
             }
             var found = resolver.FindExtensionThroughArray(array, member_name, hint, methodsOnly);
             if (found.Extension is { } throughArray)
-                return WithBodiesNotRead(AnalyzeExtension(host, array.Display, throughArray, kind, parameter_name,
+                return Ended(AnalyzeExtension(host, array.Display, throughArray, kind, parameter_name,
                     non_default_only, include_compiler_generated, limit));
             if (found.MemberOwner is { } owner)
                 return Analyze(registry, assembly, owner, kind, member_name, parameter_count, parameter_types,
@@ -125,9 +126,9 @@ public static class AnalyzeTool
             // type is known from this assembly's references to it.
             if (!string.IsNullOrEmpty(member_name)
                 && resolver.FindExtensionThrough(external, member_name, hint, methodsOnly) is { } extension)
-                return WithBodiesNotRead(AnalyzeExtension(host, external.Display, extension, kind, parameter_name,
+                return Ended(AnalyzeExtension(host, external.Display, extension, kind, parameter_name,
                     non_default_only, include_compiler_generated, limit));
-            return WithBodiesNotRead(AnalyzeExternal(host, external, kind, member_name, hint, include_compiler_generated, limit));
+            return Ended(AnalyzeExternal(host, external, kind, member_name, hint, include_compiler_generated, limit));
         }
 
         // call_sites covers every overload of the name unless a hint selects one, so it resolves
@@ -136,11 +137,10 @@ public static class AnalyzeTool
         {
             if (string.IsNullOrEmpty(member_name))
                 ValidateKind(kind, SymbolCategory.Type);
-            return WithBodiesNotRead(CallSiteReport.Format(host, type, member_name, hint, parameter_name, non_default_only, limit));
+            return Ended(CallSiteReport.Format(host, type, member_name, hint, parameter_name, non_default_only, limit));
         }
 
         // Default to type-level analysis; member resolution overrides if member_name is set.
-        // IsNullOrEmpty (not just `is null`) so an LLM passing "" for "omit" works as expected.
         ISymbol symbol = type;
         var category = SymbolCategory.Type;
         var originSuffix = "";
@@ -157,18 +157,21 @@ public static class AnalyzeTool
         var notChecked = symbol is IMethod foundMethod && resolver.ExtensionNotChecked(type, foundMethod) is { } line
             ? "\n" + line
             : "";
-        return WithBodiesNotRead(Answer(host, type, symbol, category, originSuffix, member => resolver.Namesakes(type, member),
+        return Ended(Answer(host, type, symbol, category, originSuffix, member => resolver.Namesakes(type, member),
             kind, include_compiler_generated, limit) + notChecked);
 
         // An answer that read the code of every method of the assembly ends with the line naming
         // those whose code breaks off, since it read nothing past the break. uses reads the code
         // of the method's own parts and names those in Answer. call_sites names the code F#
-        // generated apart from its function as the member that holds it, as its lines do.
-        string WithBodiesNotRead(string answer) =>
-            AnalysisDispatch.ReadsCode(kind) && kind != AnalysisKind.Uses
+        // generated apart from its function as the member that holds it, as its lines do. An
+        // answer on a reference assembly, which only the kinds that read declarations reach, ends
+        // with the line on what such an assembly can leave out.
+        string Ended(string answer) =>
+            (AnalysisDispatch.ReadsCode(kind) && kind != AnalysisKind.Uses
                 && host.NotCheckedBrokenBodies(shownApartAsIs: kind == AnalysisKind.CallSites) is { } notRead
                 ? answer + "\n" + notRead
-                : answer;
+                : answer) +
+            (host.NotCheckedDeclarations is { } leftOut ? "\n" + leftOut : "");
     }
 
     /// <summary>
@@ -242,7 +245,7 @@ public static class AnalyzeTool
                 $"Analysis kind 'implemented_by' on a member requires a member of an interface; " +
                 $"{ReferenceFormatter.FormatSymbol(notOfAnInterface)} is declared by the " +
                 $"{declaredBy.Kind.ToString().ToLowerInvariant()} {ReferenceFormatter.FormatTypeName(declaredBy)}." +
-                (notOfAnInterface.IsVirtual || notOfAnInterface.IsAbstract || Overriding.Of(notOfAnInterface)
+                (Overriding.IsVirtual(notOfAnInterface)
                     ? $" '{AnalysisKind.OverriddenBy.ToSchemaName()}' lists its overrides."
                     : ""));
 
@@ -260,8 +263,14 @@ public static class AnalyzeTool
                 notCheckedSets = NotCheckedAttributes(host, undecidedSets,
                     () => host.AttributeToSource(accesses.Select(access => access.Symbol).ToList()), SetsIt);
             }
-            return FormatAccessAnswer(host, kind, $"{ReferenceFormatter.FormatSymbol(field)}{originSuffix}",
-                accesses, include_compiler_generated, limit) +
+            var accessListings = AccessListings(host, kind, accesses);
+            // A mark names a method that receives the field's address with ref for a parameter
+            // whose declaration was not read, as uses names it.
+            var keywords = NotCheckedKeywords(host, MarkedMethods(accessListings, include_compiler_generated),
+                includeCompilerGenerated: true);
+            return FormatAnswer(kind, $"{ReferenceFormatter.FormatSymbol(field)}{originSuffix}",
+                accessListings, include_compiler_generated, limit) +
+                (keywords is null ? "" : "\n" + keywords) +
                 (notCheckedSets is null ? "" : "\n" + notCheckedSets);
         }
 
@@ -271,12 +280,20 @@ public static class AnalyzeTool
         // What an interface question found, each with the classes that bind it; null for any
         // other kind.
         IReadOnlyList<InterfaceImplementations.Found> bindings = null;
+        // What a route found, each with what keeps it uncertain; null where no route answers.
+        IReadOnlyList<Listed> listed = null;
         var viaSuffix = "";
         string notChecked = null;
         if (route != null)
         {
-            results = route.Run(host, out var undecidedSets);
+            listed = route.Run(host, out var undecidedSets);
+            results = listed.Select(result => result.Symbol).ToList();
             notChecked = NotCheckedAttributes(host, undecidedSets, () => results, SetsIt);
+            // A mark a backing field's step gives names a method as a field's answer does, and
+            // the answer ends with the line on keywords the same way.
+            if (NotCheckedKeywords(host, MarkedMethods(listed, include_compiler_generated), includeCompilerGenerated: true)
+                is { } keywords)
+                notChecked = notChecked is null ? keywords : keywords + "\n" + notChecked;
             viaSuffix = $" (via {string.Join(", ", route.Via)})";
         }
         // Which types implement an interface: AssemblyHost.FindImplementingTypes walks the
@@ -340,9 +357,9 @@ public static class AnalyzeTool
             : null;
 
         var subject = $"{display}{originSuffix}{viaSuffix}";
-        return (bindings is null
-                ? FormatAnswer(kind, subject, results, include_compiler_generated, limit)
-                : FormatBindings(kind, subject, bindings, include_compiler_generated, limit)) +
+        return (bindings is not null ? FormatBindings(kind, subject, bindings, include_compiler_generated, limit)
+                : listed is not null ? FormatAnswer(kind, subject, listed, include_compiler_generated, limit)
+                : FormatAnswer(kind, subject, results, include_compiler_generated, limit)) +
             string.Concat(reachedThrough.Select(line => "\n" + line)) +
             (notChecked is null ? "" : "\n" + notChecked) +
             (bodiesNotRead is null ? "" : "\n" + bodiesNotRead);
@@ -360,26 +377,86 @@ public static class AnalyzeTool
     /// under its header.
     /// </summary>
     private static string FormatAnswer(AnalysisKind kind, string subject, IReadOnlyList<ISymbol> results,
+        bool includeCompilerGenerated, int limit) =>
+        FormatAnswer(kind, subject, results.Select(result => new Listed(result)).ToList(), includeCompilerGenerated, limit);
+
+    /// <summary>
+    /// <see cref="FormatAnswer(AnalysisKind, string, IReadOnlyList{ISymbol}, bool, int)"/> for
+    /// results that can be uncertain: a member not known to read, or to write, a field ends with
+    /// what received the field's address, as in
+    /// "UI.Panel.Draw(int) (may write: calls UnityEngine.Rect.get_width() on it)", and one found
+    /// so by both the question who reads and the question who writes, with "may read or write".
+    /// A member several results report under is known to when any of them is.
+    /// </summary>
+    private static string FormatAnswer(AnalysisKind kind, string subject, IReadOnlyList<Listed> results,
         bool includeCompilerGenerated, int limit)
     {
         var lines = Lines(includeCompilerGenerated);
         return ListOutput.Format(lines, limit, AnalysisDispatch.CountedAs(kind), AnalysisDispatch.About(kind, subject),
             lines.Count == 0 ? GeneratedNotShown(Lines(withGenerated: true).Count) : null);
 
-        List<string> Lines(bool withGenerated)
-        {
-            var shown = results.Where(result => withGenerated || !IsCompilerGenerated(result)).ToList();
-            var name = ReferenceFormatter.NamesFor(shown);
-            return shown.Select(name).Distinct().Order(StringComparer.Ordinal).ToList();
-        }
+        List<string> Lines(bool withGenerated) =>
+            Members(results, withGenerated)
+                .Select(member => member.Uncertainty is { } uncertainty
+                    ? $"{member.Line} (may {Verb(member.Results)}: {uncertainty})"
+                    : member.Line)
+                .ToList();
+
+        // Only a member every result of which is uncertain is asked, so each says how.
+        static string Verb(IEnumerable<Listed> uncertain) =>
+            uncertain.Select(result => result.Access).Distinct().ToList() switch
+            {
+                [FieldAccessScanner.AccessKind.Read] => "read",
+                [FieldAccessScanner.AccessKind.Write] => "write",
+                _ => "read or write",
+            };
     }
+
+    /// <summary>
+    /// The members an answer lists, sorted by their lines: each the results that print alike,
+    /// with the uncertainty they share (<see cref="FieldAccessScanner.Uncertainty.Merge"/>), null
+    /// where one of them is certain. What the compiler generated is left out unless
+    /// <paramref name="withGenerated"/>.
+    /// </summary>
+    private static List<(string Line, FieldAccessScanner.Uncertainty Uncertainty, IReadOnlyList<Listed> Results)> Members(
+        IReadOnlyList<Listed> results, bool withGenerated)
+    {
+        var shown = results.Where(result => withGenerated || !IsCompilerGenerated(result.Symbol)).ToList();
+        var name = ReferenceFormatter.NamesFor(shown.Select(result => result.Symbol));
+        return shown
+            .GroupBy(result => name(result.Symbol))
+            .OrderBy(member => member.Key, StringComparer.Ordinal)
+            .Select(member => (member.Key, FieldAccessScanner.Uncertainty.Merge(member.Select(result => result.Uncertainty)),
+                (IReadOnlyList<Listed>)member.ToList()))
+            .ToList();
+    }
+
+    /// <summary>
+    /// A result of a question with what keeps it from being certain: for a method that only takes
+    /// the address of a field asked about, what received it (<see cref="FieldAccessScanner.Uncertainty"/>),
+    /// with <paramref name="Access"/> saying whether the question was who reads or who writes;
+    /// null for a certain result.
+    /// </summary>
+    private readonly record struct Listed(ISymbol Symbol, FieldAccessScanner.Uncertainty Uncertainty = null,
+        FieldAccessScanner.AccessKind Access = FieldAccessScanner.AccessKind.Read);
+
+    /// <summary>
+    /// The methods that read, or write, a field, as an answer lists them: code the compiler
+    /// generated under the member it was written in, each with what keeps it uncertain.
+    /// </summary>
+    private static IReadOnlyList<Listed> Listings(AssemblyHost host, IReadOnlyList<FieldAccessScanner.Access> accesses,
+        FieldAccessScanner.AccessKind access) =>
+        host.AttributeToSource(accesses.Select(found => found.Symbol).ToList())
+            .Zip(accesses, (source, found) => new Listed(source, found.Uncertainty, access))
+            .ToList();
 
     /// <summary>How many of the classes that bind a member its line names before it counts the rest.</summary>
     private const int BindersNamed = 3;
 
     /// <summary>
-    /// <see cref="FormatAnswer"/> for the two interface questions. A member that only classes
-    /// below its own bind ends with those classes, as in
+    /// <see cref="FormatAnswer(AnalysisKind, string, IReadOnlyList{ISymbol}, bool, int)"/> for the
+    /// two interface questions. A member that only classes below its own bind ends with those
+    /// classes, as in
     /// "Shop.Counter.Open() (for Shop.Kiosk, Shop.Stall, Shop.Stand and 2 more)": it
     /// implements the interface member for their objects alone, and without them the line
     /// would read as if its own class had the interface. A member several results print
@@ -431,36 +508,13 @@ public static class AnalyzeTool
             AccessibilityFilter.All, empty: true);
 
     /// <summary>
-    /// <see cref="FormatAnswer"/> for the methods that read or write a field. A member not known
-    /// to read, or to write, it ends with what received the field's address, as in
-    /// "UI.Panel.Draw(int) (may write: calls UnityEngine.Rect.get_width() on it)".
-    /// A member several results report under is known to when any of them is.
+    /// The methods that read or write a field, as <see cref="Listings"/> lists them for an
+    /// answer to <paramref name="kind"/>.
     /// </summary>
-    private static string FormatAccessAnswer(AssemblyHost host, AnalysisKind kind, string subject,
-        IReadOnlyList<FieldAccessScanner.Access> accesses, bool includeCompilerGenerated, int limit)
-    {
-        var sources = host.AttributeToSource(accesses.Select(access => access.Symbol).ToList());
-        var verb = kind == AnalysisKind.ReadBy ? "read" : "write";
-        var lines = Lines(includeCompilerGenerated);
-        return ListOutput.Format(lines, limit, AnalysisDispatch.CountedAs(kind), AnalysisDispatch.About(kind, subject),
-            lines.Count == 0 ? GeneratedNotShown(Lines(withGenerated: true).Count) : null);
-
-        List<string> Lines(bool withGenerated)
-        {
-            var shown = sources
-                .Zip(accesses, (source, access) => (Source: source, access.Uncertainty))
-                .Where(result => withGenerated || !IsCompilerGenerated(result.Source))
-                .ToList();
-            var name = ReferenceFormatter.NamesFor(shown.Select(result => result.Source));
-            return shown
-                .GroupBy(result => name(result.Source), result => result.Uncertainty)
-                .OrderBy(member => member.Key, StringComparer.Ordinal)
-                .Select(member => FieldAccessScanner.Uncertainty.Merge(member) is { } uncertainty
-                    ? $"{member.Key} (may {verb}: {uncertainty})"
-                    : member.Key)
-                .ToList();
-        }
-    }
+    private static IReadOnlyList<Listed> AccessListings(AssemblyHost host, AnalysisKind kind,
+        IReadOnlyList<FieldAccessScanner.Access> accesses) =>
+        Listings(host, accesses,
+            kind == AnalysisKind.ReadBy ? FieldAccessScanner.AccessKind.Read : FieldAccessScanner.AccessKind.Write);
 
     /// <summary>Whether a kind asks who reads or who writes, or null for any other kind.</summary>
     private static FieldAccessScanner.AccessKind? AccessKindOf(AnalysisKind kind) => kind switch
@@ -505,7 +559,8 @@ public static class AnalyzeTool
         /// sorted lists is not itself sorted, so the merged list is re-sorted for a stable,
         /// readable order. A method that touches the member two ways — reading and writing a
         /// property, subscribing and raising an event — comes back once per step;
-        /// <see cref="FormatAnswer"/> collapses the duplicate lines.
+        /// <see cref="FormatAnswer(AnalysisKind, string, IReadOnlyList{Listed}, bool, int)"/> collapses the
+        /// duplicate lines.
         ///
         /// The member being analyzed is dropped from its own results. ILSpyX reports a use
         /// that sits inside an accessor as a use by the property or event that accessor
@@ -523,8 +578,13 @@ public static class AnalyzeTool
         /// and stays, the property itself included when it carries one.
         /// <paramref name="undecided"/> is what carries an attribute whose bytes did not decide
         /// whether it sets the property.
+        ///
+        /// A step on the field keeps what makes a method's access uncertain, a method that only
+        /// passes the field's address on to code no body in the assembly shows, so that the
+        /// answer marks it as the field's own answer does; a step on an accessor, answered by who
+        /// calls it, is certain.
         /// </summary>
-        public IReadOnlyList<ISymbol> Run(AssemblyHost host, out IReadOnlyList<AttributeCarriers.Undecided> undecided)
+        public IReadOnlyList<Listed> Run(AssemblyHost host, out IReadOnlyList<AttributeCarriers.Undecided> undecided)
         {
             var self = Steps
                 .Select(step => DefinitionOf(step.Symbol))
@@ -535,16 +595,22 @@ public static class AnalyzeTool
             var results = Steps
                 .SelectMany(step =>
                 {
+                    if (step.Symbol is IField field && AccessKindOf(step.Kind) is { } access)
+                        return Listings(host, host.FindFieldAccesses(field, access), access)
+                            .Where(result => !IsSelf(result.Symbol));
                     var (inCode, asAttribute) = AskApart(host, step.Kind, step.Symbol, out var ofStep);
                     open.AddRange(ofStep);
                     return inCode
-                        .Where(result => DefinitionOf(result) is not { } definition || !self.Contains(definition))
-                        .Concat(asAttribute);
+                        .Where(result => !IsSelf(result))
+                        .Concat(asAttribute)
+                        .Select(result => new Listed(result));
                 })
-                .OrderBy(ReferenceFormatter.FormatSymbol, StringComparer.Ordinal)
+                .OrderBy(result => ReferenceFormatter.FormatSymbol(result.Symbol), StringComparer.Ordinal)
                 .ToList();
             undecided = open;
             return results;
+
+            bool IsSelf(ISymbol result) => DefinitionOf(result) is { } definition && self.Contains(definition);
         }
 
         /// <summary>
@@ -564,10 +630,9 @@ public static class AnalyzeTool
 
     /// <summary>
     /// The answer to <paramref name="kind"/> about <paramref name="symbol"/>: the ILSpyX
-    /// analyzer's, or for who reads or writes a field, <see cref="FieldAccessScanner"/>'s, with
-    /// a method not known to read or write it counted as one that does, or for who uses a
-    /// type, <see cref="TypeUsageScanner"/>'s, since the analyzer for that question fails
-    /// on an attribute the metadata library's decoder cannot read, or for what a method uses,
+    /// analyzer's, or for who uses a type, <see cref="TypeUsageScanner"/>'s, since the analyzer
+    /// for that question fails on an attribute the metadata library's decoder cannot read, or
+    /// for what a method uses,
     /// <see cref="MethodUseScanner"/>'s, since the analyzer for that question resolves what a
     /// body names without the method's type parameters, or for who uses a method,
     /// <see cref="AssemblyHost.FindMethodUsers"/>'s, since the analyzers for that question
@@ -605,8 +670,6 @@ public static class AnalyzeTool
         IReadOnlyList<ISymbol> results;
         if (type is not null && kind == AnalysisKind.UsedBy)
             (results, undecided) = host.FindTypeUsers(type);
-        else if (symbol is IField field && AccessKindOf(kind) is { } accessKind)
-            results = host.FindFieldAccesses(field, accessKind).Select(access => access.Symbol).ToList();
         else if (kind == AnalysisKind.Uses)
             results = host.FindUsedSymbols((IMethod)symbol);
         else if (kind == AnalysisKind.UsedBy && symbol is IMethod asked)
@@ -673,98 +736,32 @@ public static class AnalyzeTool
     }
 
     /// <summary>
-    /// The lines an answer ends with for the methods it names whose parameters are written
-    /// <c>ref</c> for want of a keyword (<see cref="ParameterPassing.KeywordIsUnknown"/>), or
-    /// null when it names none: one line for the classes of each set of libraries that were not
-    /// read, naming the classes those methods are called on and why they were not read
-    /// (<see cref="UnreadLibrary"/>), and one for each class that was read and does not declare
-    /// the method as called, as a library of another version does. The methods are those an
-    /// answer to what a method uses lists, or the method of another assembly's type that an
-    /// answer's header names. Two classes of one name from two libraries can each get a line, one
-    /// not read and one read without the method, and so can one class whose method its calls name
-    /// through two such libraries; the libraries a class was not read through share its one line.
+    /// The methods the marks of an answer's lines name, as the decompiler's type system read them
+    /// (<see cref="FieldAccessScanner.Uncertainty.Named"/>): those of the members
+    /// <see cref="Members"/> makes of the answer's listings, which put code the compiler
+    /// generated under the member it was written in, so that the line on keywords stands for the
+    /// marks of the members the answer lists and for no other.
     /// </summary>
-    private static string NotCheckedKeywords(AssemblyHost host, IReadOnlyList<ISymbol> results,
-        bool includeCompilerGenerated)
-    {
-        var classes = results
-            .Where(result => includeCompilerGenerated || !IsCompilerGenerated(result))
-            .Select(result => result is MethodUseScanner.CompilerUse use ? use.Symbol : result)
-            .OfType<IMethod>()
-            .Where(method => method.Parameters.Any(parameter => ParameterPassing.Of(parameter).KeywordIsUnknown))
-            .SelectMany(method => ClassesOfUncheckedMethod(host, method))
-            .OrderBy(found => found.Name, StringComparer.Ordinal)
-            .ToList();
-        if (classes.Count == 0)
-            return null;
-
-        var notRead = classes
-            .Where(found => !found.Read)
-            .GroupBy(found => found.Name)
-            .Select(named => (Name: named.Key, Libraries: (IReadOnlyList<UnreadLibrary>)named
-                .SelectMany(found => found.Libraries).Distinct().ToList()))
-            .GroupBy(found => found.Libraries, SameLibraries)
-            .Select(library => Line(library.Select(found => found.Name).ToList(),
-                UnreadLibrary.Reason(library.Select(found => (found.Name, found.Libraries)))));
-        var loaded = classes
-            .Where(found => found.Read)
-            .Select(found => found.Name)
+    private static IReadOnlyList<ISymbol> MarkedMethods(IReadOnlyList<Listed> listed, bool includeCompilerGenerated) =>
+        Members(listed, includeCompilerGenerated)
+            .SelectMany(member => member.Uncertainty?.Named ?? [])
             .Distinct()
-            .Select(name => Line([name], $"{name} as loaded declares no such method"));
-        return string.Join("\n", notRead.Concat(loaded));
-
-        static string Line(IReadOnlyList<string> on, string reason) =>
-            $"Not checked: whether ref on a method of {string.Join(", ", on)} is out, in or ref readonly; {reason}";
-    }
+            .Cast<ISymbol>()
+            .ToList();
 
     /// <summary>
-    /// The class of <paramref name="method"/>, a method whose keyword is unknown, as its lines in
-    /// <see cref="NotCheckedKeywords"/> name it, once for each reason: not read, with the
-    /// libraries that explain why, and read without the method. The member reference rows the
-    /// method was read from decide (<see cref="AssemblyHost.LibrariesOfCalls"/>): the type system
-    /// resolves a class whose library it did not find in every loaded module, so the method can
-    /// stand on a class of the same name from a library that was read, and a method read from rows
-    /// of two libraries, one that holds the class and one that does not, gets both reasons.
-    /// Without rows that name an assembly for the class, as for a call whose row names its class
-    /// through no assembly, which no test writes, a class counts as read only where a library
-    /// defines it, not where it is a stand-in the decompiler adds for a core type no library
-    /// defines.
+    /// The lines an answer ends with for the methods it names whose parameters are written
+    /// <c>ref</c> for want of a keyword (<see cref="UnknownKeywords"/>), or null when it names
+    /// none. The methods are those an answer to what a method uses lists, or the method of another
+    /// assembly's type that an answer's header names.
     /// </summary>
-    /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: TypeProvider.GetTypeFromReference
-    /// takes a class whose library was not found from any loaded module that defines a class of its
-    /// name; MetadataModule.CreateFakeMethod makes the method for a call its class does not declare
-    /// without the token of the call's member reference; and the type system stands in for a core
-    /// type no loaded file defines with a class whose module is no MetadataModule. The cases:
-    /// Uses_GivesEachOfTwoClassesOfOneNameItsOwnReason and
-    /// Uses_NamesTheLibraryNotFound_WhenAnotherLibraryHasAClassOfTheSameName in ByReferenceUseTests
-    /// for the first two; for the stand-in, none: Uses_NamesTheLibraryNotFound_ForAClassTheDecompilerStandsIn
-    /// meets one, but its call's row names a library, which decides first.
-    /// </remarks>
-    private static IEnumerable<(string Name, bool Read, IReadOnlyList<UnreadLibrary> Libraries)> ClassesOfUncheckedMethod(
-        AssemblyHost host, IMethod method)
-    {
-        var type = (method.DeclaringType as ParameterizedType)?.GenericType ?? method.DeclaringType;
-        var name = ReferenceFormatter.FormatTypeName(type);
-        var fullName = ReferenceFormatter.FullTypeNameOf(type);
-        if (fullName is { } named && host.LibrariesOfCalls(named, method) is { } calls)
-        {
-            if (calls.Unread.Count > 0)
-                yield return (name, false, calls.Unread);
-            if (calls.Found)
-                yield return (name, true, []);
-        }
-        else if (type.GetDefinition() is { ParentModule: MetadataModule })
-            yield return (name, true, []);
-        else
-            yield return (name, false, fullName is { } typeName ? host.UnreadLibrariesOf(typeName) : []);
-    }
-
-    /// <summary>Lists of libraries that name the same libraries in the same state.</summary>
-    private static readonly IEqualityComparer<IReadOnlyList<UnreadLibrary>> SameLibraries =
-        EqualityComparer<IReadOnlyList<UnreadLibrary>>.Create(
-            (left, right) => left.SequenceEqual(right),
-            libraries => libraries.Aggregate(0, (hash, library) => HashCode.Combine(hash, library)));
+    private static string NotCheckedKeywords(AssemblyHost host, IReadOnlyList<ISymbol> results,
+        bool includeCompilerGenerated) =>
+        UnknownKeywords.Lines(host, results
+                .Where(result => includeCompilerGenerated || !IsCompilerGenerated(result))
+                .Select(result => result is MethodUseScanner.CompilerUse use ? use.Symbol : result)
+                .OfType<IMethod>(),
+            on => $"whether ref on a method of {on} is out, in or ref readonly");
 
     /// <summary>
     /// How a usage question about a property or event is answered, or <c>null</c> when an
@@ -1114,11 +1111,16 @@ public static class AnalyzeTool
         var listed = fieldAnswer?.Select(access => access.Symbol).ToList() ?? answer;
         if (NotCheckedAttributes(host, undecidedSets, () => host.AttributeToSource(listed), SetsIt) is { } notDecided)
             trailing = "\n" + notDecided + trailing;
-        // The header writes ref for a parameter whose keyword the method's declaration would say.
-        if (named is not null && NotCheckedKeywords(host, [named], includeCompilerGenerated: true) is { } keywords)
+        // The header writes ref for a parameter whose keyword the method's declaration would say,
+        // and so does a field answer's mark for a method that receives the field's address.
+        var fieldListings = fieldAnswer is null ? null : AccessListings(host, kind, fieldAnswer);
+        IReadOnlyList<ISymbol> withKeywords =
+            [.. named is null ? [] : new ISymbol[] { named },
+             .. fieldListings is null ? [] : MarkedMethods(fieldListings, include_compiler_generated)];
+        if (NotCheckedKeywords(host, withKeywords, includeCompilerGenerated: true) is { } keywords)
             trailing = "\n" + keywords + trailing;
-        return (fieldAnswer is not null
-            ? FormatAccessAnswer(host, kind, display, fieldAnswer, include_compiler_generated, limit)
+        return (fieldListings is not null
+            ? FormatAnswer(kind, display, fieldListings, include_compiler_generated, limit)
             : FormatExternalAnswer(host, kind, display, answer, include_compiler_generated, limit)) + trailing;
     }
 
@@ -1148,7 +1150,7 @@ public static class AnalyzeTool
             .Where(name => name is not null)
             .SelectMany(name => scan.SetByName.NotRead(name)
                 .OrderBy(unread => unread.Unread.TypeName, StringComparer.Ordinal)
-                .GroupBy(unread => unread.Unread.Libraries, SameLibraries)
+                .GroupBy(unread => unread.Unread.Libraries, UnknownKeywords.SameLibraries)
                 .Select(library =>
                 {
                     var classes = library.Select(unread => unread.Class).Distinct().Order(StringComparer.Ordinal).ToList();
@@ -1173,7 +1175,8 @@ public static class AnalyzeTool
         scan.IsReferenced || (askedAlready != AnalysisKind.UsedBy && scan.UsedBy().Count > 0);
 
     /// <summary>
-    /// <see cref="FormatAnswer"/> for results <see cref="TypeUsageScanner"/> found, which
+    /// <see cref="FormatAnswer(AnalysisKind, string, IReadOnlyList{ISymbol}, bool, int)"/> for results
+    /// <see cref="TypeUsageScanner"/> found, which
     /// name the method a use sits in even when the compiler generated it; a kind that asks who
     /// uses the symbol reports such a use under the member it was written in.
     /// </summary>
@@ -1339,7 +1342,7 @@ public static class AnalyzeTool
 
     /// <summary>A referenced method's parameter list, as <see cref="Signature"/> writes it.</summary>
     private static string Parameters(TypeUsageScanner.ReferencedMember method, bool full) =>
-        string.Join(", ", method.ParameterTypes.Select((type, index) =>
+        method.SignatureUnread ? "?" : string.Join(", ", method.ParameterTypes.Select((type, index) =>
             (type is ByReferenceType ? Keyword(method.Called, index) : "") + ReferenceFormatter.FormatTypeRef(type, full)));
 
     private static string Keyword(IMethod called, int index) =>
@@ -1354,7 +1357,7 @@ public static class AnalyzeTool
     /// </summary>
     private static bool SatisfiesHint(TypeUsageScanner.ReferencedMember method, SymbolResolver.MethodHint hint,
         bool exact) =>
-        hint.Fits(method.ParameterTypes, method.ReturnType, exact);
+        method.SignatureUnread ? !hint.IsGiven : hint.Fits(method.ParameterTypes, method.ReturnType, exact);
 
     /// <summary>
     /// Why a member name the assembly references nothing by finds nothing. It names the members

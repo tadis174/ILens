@@ -43,8 +43,8 @@ the parser depends on — do not break them when editing:
 
 - Each source is introduced by an `## ` H2 heading. Heading text is freeform.
 - Under each source, exactly these top-level bullets are recognized:
-  - `- License: \`<filename>\` (...)` — backtick-wrapped LICENSE filename, parens optional
-  - `- Notice: \`<filename>\` (...)` — backtick-wrapped NOTICE filename if vendored
+  - `` - License: `<filename>` (...) `` — backtick-wrapped LICENSE filename, parens optional
+  - `` - Notice: `<filename>` (...) `` — backtick-wrapped NOTICE filename if vendored
   - `- Source: <url>, <url>, ...` — comma-separated allowlist of NuGet `projectUrl` values
     that the gate accepts as belonging to this source. Any package whose nuspec declares a
     `projectUrl` not on any source's `Source:` line fails the NuGet metadata cross-check.

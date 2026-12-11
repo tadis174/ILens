@@ -200,6 +200,8 @@ namespace ExternalLib
         public int Weigh(in int load, ref int total) => total += load;
 
         public int Peek(ref readonly int slot) => slot;
+
+        public void Silence(ref EventHandler handler) => handler = null;
     }
 
     // Used by ExternalUser's Applied.Sealed alone, which applies it through two of its

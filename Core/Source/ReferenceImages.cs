@@ -30,7 +30,7 @@ namespace ILens;
 public sealed class ReferenceImages
 {
     private readonly object _lock = new();  // guards _byPath and the holds of every Image
-    private readonly Dictionary<string, Image> _byPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Image> _byPath = new(PathGuard.PathComparer);
 
     /// <summary>
     /// A hold on the library at <paramref name="path"/> as its file is now, or null where there is

@@ -26,7 +26,7 @@ namespace ILens;
 /// host is closed, which keeps it from being replaced meanwhile, and a reference no host of the
 /// assembly found is looked for again only by a host built for another reason.
 ///
-/// The budget is the process's private memory as Windows charges it, read when a lease is
+/// The budget is the memory the process holds for itself, as each system counts it, read when a lease is
 /// released. A host's file size is no measure of what it holds: the decompiler builds a type
 /// system over every reference it can read, and each host builds its own, so a mod of 0.1 MB
 /// holds about 1.75 MB once opened (measured on 335 game mods, 2026-10-06). With the game's
@@ -66,7 +66,7 @@ public sealed class AssemblyHostRegistry
     private readonly long _maxTotalBytes;
     private readonly LinkedList<CacheEntry> _lru = new();
     private readonly Dictionary<string, LinkedListNode<CacheEntry>> _byPath =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(PathGuard.PathComparer);
     private readonly object _lock = new();
     private readonly object _enforceLock = new();  // held while a thread brings the process back under the budget
 
@@ -324,18 +324,81 @@ public sealed class AssemblyHostRegistry
     }
 
     /// <summary>
-    /// The process's private bytes as Windows charges them, read in about a microsecond.
+    /// The memory the process holds for itself, read in microseconds.
     /// <see cref="System.Diagnostics.Process.PrivateMemorySize64"/> takes milliseconds, since
-    /// .NET enumerates every process on the system to fill it in.
+    /// .NET enumerates every process on the system to fill it in, and on Linux it reads the whole
+    /// address space the GC reserves, many gigabytes it never uses.
     /// </summary>
     private static class ProcessMemory
     {
+        /// <summary>
+        /// On Windows the private bytes it charges; on Linux the resident anonymous memory and what
+        /// of it is swapped out; on macOS the physical footprint, the figure Activity Monitor shows.
+        /// </summary>
         public static long PrivateBytes()
         {
+            if (OperatingSystem.IsLinux())
+                return LinuxPrivateBytes();
+            if (OperatingSystem.IsMacOS())
+                return MacPhysicalFootprint();
             if (!K32GetProcessMemoryInfo(GetCurrentProcess(), out var counters, (uint)Marshal.SizeOf<Counters>()))
                 throw new Win32Exception();
             return (long)counters.PrivateUsage;
         }
+
+        /// <summary>RssAnon plus VmSwap of /proc/self/status, each given there in kB.</summary>
+        private static long LinuxPrivateBytes()
+        {
+            long? resident = null;
+            long swapped = 0;
+            foreach (var line in File.ReadLines("/proc/self/status"))
+            {
+                if (line.StartsWith("RssAnon:", StringComparison.Ordinal))
+                    resident = Kilobytes(line);
+                else if (line.StartsWith("VmSwap:", StringComparison.Ordinal))
+                    swapped = Kilobytes(line);
+            }
+            // RssAnon came with Linux 4.5; without it the swapped memory alone would pass for the whole.
+            if (resident is null)
+                throw new InvalidOperationException("/proc/self/status holds no RssAnon, which Linux writes from version 4.5 on.");
+            return (resident.Value + swapped) * 1024;
+
+            static long Kilobytes(string line)
+            {
+                var value = line[(line.IndexOf(':') + 1)..].Trim();
+                return long.Parse(value[..value.IndexOf(' ')], System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+
+        private static long MacPhysicalFootprint()
+        {
+            if (proc_pid_rusage(Environment.ProcessId, RusageInfoV0, out var usage) != 0)
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            return (long)usage.PhysFootprint;
+        }
+
+        private const int RusageInfoV0 = 0;
+
+        // struct rusage_info_v0 of <sys/resource.h>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RusageInfo
+        {
+            public ulong UuidHigh;   // uint8_t ri_uuid[16]
+            public ulong UuidLow;
+            public ulong UserTime;
+            public ulong SystemTime;
+            public ulong PkgIdleWakeups;
+            public ulong InterruptWakeups;
+            public ulong PageIns;
+            public ulong WiredSize;
+            public ulong ResidentSize;
+            public ulong PhysFootprint;
+            public ulong ProcessStartAbsTime;
+            public ulong ProcessExitAbsTime;
+        }
+
+        [DllImport("libproc", SetLastError = true)]
+        private static extern int proc_pid_rusage(int pid, int flavor, out RusageInfo buffer);
 
         // PROCESS_MEMORY_COUNTERS_EX
         [StructLayout(LayoutKind.Sequential)]

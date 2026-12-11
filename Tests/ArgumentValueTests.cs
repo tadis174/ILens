@@ -269,11 +269,53 @@ public sealed class ArgumentValueTests : IClassFixture<ILensServerFixture>
             await Call("analyze", kindIsNull));
     }
 
+    // An empty text names nothing: read as left out, an empty member name would ask decompile,
+    // analyze and compare about the whole type, and an empty filter would filter nothing.
+    [Theory]
+    [InlineData("decompile")]
+    [InlineData("analyze")]
+    [InlineData("compare")]
+    [InlineData("list_members")]
+    public async Task AnEmptyText_IsRefused(string tool)
+    {
+        var arguments = RequiredOf(tool);
+        arguments[tool == "list_members" ? "name_contains" : "member_name"] = "";
+        if (tool == "compare")
+            arguments["type_name"] = "CallShapes.Widget";
+
+        Assert.Equal(
+            (true, $"Error: ArgumentException: Invalid value \"\" for argument '{(tool == "list_members" ? "name_contains" : "member_name")}'. " +
+                "Expected a non-empty string; leave the argument out to leave it unset."),
+            await Call(tool, arguments));
+    }
+
+    // An empty text in a list is refused with the same sentence, not as a value of another kind.
+    [Fact]
+    public async Task AnEmptyTextInAList_IsRefusedAsEmpty()
+    {
+        var arguments = RequiredOf("find_methods");
+        arguments["name_contains"] = "Add";
+        arguments["parameter_types"] = Json("[\"int\", \"\"]");
+
+        Assert.Equal(
+            (true, "Error: ArgumentException: Invalid value [\"int\",\"\"] for argument 'parameter_types'. " +
+                "Expected a non-empty string; leave the argument out to leave it unset."),
+            await Call("find_methods", arguments));
+
+        // So is a part a trailing comma leaves empty in one text.
+        arguments["parameter_types"] = "int, ";
+        Assert.Equal(
+            (true, "Error: ArgumentException: parameter_types holds an empty pattern, as a comma with nothing " +
+                "after it or between two commas writes; give each parameter's type."),
+            await Call("find_methods", arguments));
+    }
+
     /// <summary>The arguments a tool requires, with values it answers without an error.</summary>
     private Dictionary<string, object?> RequiredOf(string tool) => tool switch
     {
         "find_types" or "find_methods" => new() { ["assembly"] = _callShapesPath },
         "list_members" => new() { ["assembly"] = _callShapesPath, ["type_name"] = "CallShapes.Vault" },
+        "decompile" => new() { ["assembly"] = _callShapesPath, ["type_name"] = "CallShapes.Widget" },
         "analyze" => new() { ["assembly"] = _callShapesPath, ["type_name"] = "CallShapes.Widget", ["kind"] = "used_by" },
         "compare" => new() { ["assembly_a"] = _callShapesPath, ["assembly_b"] = _callShapesPath },
         _ => throw new ArgumentException($"No required arguments are written down for {tool}."),

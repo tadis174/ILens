@@ -58,8 +58,9 @@ public static class TypeMatcher
     /// name without type arguments fits only a type without them, so <c>List</c> fits no
     /// <c>List&lt;T&gt;</c>, and <c>[]</c> fits only an array of one dimension, so <c>int[]</c>
     /// fits no <c>int[,]</c>. Type arguments and the elements of arrays and pointers are held to
-    /// the same rules. A trailing <c>?</c> fits a type parameter that is no value type only where
-    /// the code marks it <c>T?</c> (see <see cref="NullableMatches"/>). The forms of a name, an
+    /// the same rules. A trailing <c>?</c> after a type parameter fits only its
+    /// <c>Nullable&lt;T&gt;</c>, since ILens writes the type parameter without its nullable
+    /// annotation (see <see cref="NullableMatches"/>). The forms of a name, an
     /// unbound arity and <c>delegate*</c> fit as in the loose match. A hint is held as an exact
     /// fit first, so that a method whose parameter types the caller wrote is reached beside
     /// namesakes the loose match also fits.
@@ -165,12 +166,15 @@ public static class TypeMatcher
     /// <remarks>
     /// After a type parameter that is no value type the '?' can name either of two types that
     /// overload each other, the type parameter and <c>Nullable&lt;T&gt;</c>, as in
-    /// <c>M&lt;T&gt;(T) where T : class</c> beside <c>M&lt;T&gt;(T?) where T : struct</c>. Held
-    /// exactly, it therefore fits the type parameter only where the code marks it <c>T?</c> as
-    /// well, by the annotation the type system keeps; held loosely, it fits it either way. Without
-    /// that rule <c>T?</c> fits both such methods, and the overload error lists the second as
-    /// <c>T?</c>, which leads back to the error. Over 665 library files of a game, its mods and the
-    /// .NET runtime, one such pair was counted.
+    /// <c>M&lt;T&gt;(T?) where T : class</c> beside <c>M&lt;T&gt;(T?) where T : struct</c>. ILens
+    /// writes the first <c>M&lt;T&gt;(T)</c>, without the annotation, and the second
+    /// <c>M&lt;T&gt;(T?)</c>, so held exactly, the '?' after a type parameter fits only
+    /// <c>Nullable&lt;T&gt;</c>, as the type is written; held loosely, it fits the type parameter
+    /// as well, which reaches a method whose annotated type parameter has no such overload beside
+    /// it. Without that rule <c>T?</c> fits both such methods, and the overload error lists the
+    /// second as <c>T?</c>, which leads back to the error, as for ICSharpCode.Decompiler 11.2's
+    /// <c>CollectionExtensions.WhereNotNull&lt;T&gt;</c>, whose overload for classes declares
+    /// <c>IEnumerable&lt;T?&gt;</c>.
     /// </remarks>
     private static bool NullableMatches(IType target, string inner, bool exact)
     {
@@ -178,7 +182,7 @@ public static class TypeMatcher
             return Matches(underlying, inner, exact);
         if (target.IsReferenceType == false)
             return false;
-        if (exact && target is ITypeParameter && target.Nullability != Nullability.Nullable)
+        if (exact && target is ITypeParameter)
             return false;
         return Matches(target, inner, exact);
     }
@@ -223,8 +227,18 @@ public static class TypeMatcher
     /// prints as <c>ValueTuple&lt;...&gt;</c>. Left unsplit, the text would be one pattern that
     /// no type matches, and "no method takes this" the answer to a question nobody asked.
     /// </summary>
-    public static string[] SplitPatterns(string[] patterns) =>
-        patterns?.SelectMany(ParsedTypeName.SplitOutsideBrackets).ToArray();
+    public static string[] SplitPatterns(string[] patterns)
+    {
+        var split = patterns?.SelectMany(ParsedTypeName.SplitOutsideBrackets).ToArray();
+        // A part a trailing or doubled comma leaves empty names no type, and as a pattern that
+        // matches nothing it would answer that no method takes the types meant, as an empty
+        // element of the list would, which the argument filter refuses.
+        if (split is not null && split.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException(
+                $"{ParameterNames.ParameterTypes} holds an empty pattern, as a comma with nothing after it " +
+                "or between two commas writes; give each parameter's type.");
+        return split;
+    }
 
     /// <summary>
     /// True if <paramref name="bareName"/> is the type's name, its full name, or the end of

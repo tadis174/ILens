@@ -8,6 +8,8 @@ Namespace VbModules.BackingFields
     ' sets Size's initial value through its setter, Reset writes the Shared _Total, Inner.Bump writes
     ' another instance's _Size, Holder(Of T).Clear writes _Value of its generic class, and
     ' Ringer.Drop writes the field of its WithEvents variable. Read goes through the accessors.
+    ' Tally.Bump passes _Count by reference to a method of another assembly, whose body is not read,
+    ' so it may read and may write the field.
     Public Class Counter
         Public Property Size As Integer = 5
 
@@ -60,5 +62,17 @@ Namespace VbModules.BackingFields
         Public Sub Hang(other As VbModules.Events.Bell)
             Bell = other
         End Sub
+    End Class
+
+    Public Class Tally
+        Public Property Count As Integer
+
+        Public Sub Bump()
+            System.Threading.Interlocked.Increment(_Count)
+        End Sub
+
+        Public Function Read() As Integer
+            Return Count
+        End Function
     End Class
 End Namespace

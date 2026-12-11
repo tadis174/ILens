@@ -5,7 +5,8 @@
     framework the reference search takes for it. It implements an interface of
     ExternalLib, built for .NET Standard, whose member takes a class an old
     framework's System.Runtime does not hold, and declares a constant of such a
-    class's flags and an enum. Private=false keeps ExternalLib.dll from being
+    class's flags and an enum, and extension methods for spans, which C# 14
+    code calls on arrays. Private=false keeps ExternalLib.dll from being
     copied beside it, as for ExternalUser. Not consumed by Tests' source code;
     only its compiled output is inspected by the ILens server during the e2e
     suite.

@@ -72,7 +72,7 @@ public static class CallSiteReport
         var notShownAsAttribute = usesAsAttribute == 0
             ? ""
             : $"\nNot shown: {AttributeUse.Count(usesAsAttribute)} as an attribute; " +
-              $"{AnalysisKind.UsedBy.ToSchemaName()} lists them";
+              $"{AnalysisKind.UsedBy.ToSchemaName()} lists {(usesAsAttribute == 1 ? "it" : "them")}";
         if (result.Calls.Count == 0 && result.Shortfalls.Count == 0)
             return ListOutput.Header(0, Call, "to " + subject) + routes + notShownAsAttribute;
 
@@ -85,16 +85,21 @@ public static class CallSiteReport
             calls = calls.Where(call => !ArgumentFor(call, parameterName).IsDefault).ToList();
             header = $"{calls.Count} of {Call.Count(result.Calls.Count)} to {subject} " +
                 $"{(calls.Count == 1 ? "passes" : "pass")} {written} other than its " +
-                $"default{SharedDefault(targets, parameterName)}:";
+                $"default{SharedDefault(targets, parameterName)}";
         }
         else if (byParameter)
         {
-            header = $"{Call.Count(calls.Count)} to {subject}, argument for {written}:";
+            header = $"{Call.Count(calls.Count)} to {subject}, argument for {written}";
         }
         else
         {
-            header = $"{Call.Count(calls.Count)} to {subject}:";
+            header = $"{Call.Count(calls.Count)} to {subject}";
         }
+        // The colon introduces the calls beneath the header. Where none is listed, because no
+        // call passes another value or because every call is one the decompiled C# does not
+        // show, the header is a sentence of its own, as an empty list answer is.
+        if (calls.Count > 0)
+            header += ":";
 
         string Passed(CallSiteFinder.CallSite call)
         {

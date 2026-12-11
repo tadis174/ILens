@@ -77,7 +77,7 @@ public static class CompareTool
         // answer that reads as "nothing changed there".
         if (!string.IsNullOrEmpty(@namespace)
             && !hostA.Resolver.HasNamespace(@namespace) && !hostB.Resolver.HasNamespace(@namespace))
-            throw new ArgumentException($"Namespace not found in either assembly: {@namespace}.");
+            throw new ArgumentException($"Namespace not found in either assembly: {@namespace}.{comparer.NotFoundLeftOut}");
 
         var lines = comparer
             .EnumerateChangedTypes(@namespace)

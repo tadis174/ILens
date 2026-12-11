@@ -136,7 +136,7 @@ internal static class FieldLookupReader
                 continue;
             }
             else
-                classes = [HarmonyValueReader.ObjectClass(arguments.ElementAtOrDefault(0))];
+                classes = [HarmonyValueReader.ObjectClass(arguments.ElementAtOrDefault(0), method.Compilation)];
 
             List<string> names = enumerates
                 ? ["?"]

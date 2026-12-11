@@ -405,7 +405,7 @@ public static class InterfaceImplementations
     /// </summary>
     private static IMember Runs(IReadOnlyList<IType> levels, IMember bound)
     {
-        if (!(bound.IsVirtual || bound.IsAbstract || Overriding.Of(bound)))
+        if (!Overriding.IsVirtual(bound))
             return null;
         foreach (var level in levels)
         {
@@ -418,14 +418,7 @@ public static class InterfaceImplementations
     }
 
     /// <summary><paramref name="member"/> and the members it overrides, nearest first.</summary>
-    private static IReadOnlyList<IMember> OverriddenChain(IMember member)
-    {
-        var chain = new List<IMember> { member };
-        for (var current = Overriding.Overridden(member); current is not null && chain.Count < MaxDepth;
-             current = Overriding.Overridden(current))
-            chain.Add(current);
-        return chain;
-    }
+    private static IReadOnlyList<IMember> OverriddenChain(IMember member) => [member, .. Overriding.OverriddenMembers(member)];
 
     private static bool Reaches(IMember candidate, IMember target) =>
         OverriddenChain(candidate).Skip(1).Any(overridden => Same(overridden, target));

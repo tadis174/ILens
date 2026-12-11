@@ -11,7 +11,8 @@ namespace Tests;
 /// End-to-end tests for an allow-root given through a link, such as a folder moved to another
 /// drive with a junction left at its old place. Each test builds a folder of its own under the
 /// temp folder, with copies of the fixtures it reads and the links it needs, and starts a server
-/// on it. A junction needs no privilege, so the tests that use one always run.
+/// on it. A junction needs no privilege, so the tests that use one always run. One test beside
+/// them asks for a folder whose name differs from the root's only in case.
 /// </summary>
 public sealed class LinkedRootTests
 {
@@ -117,6 +118,28 @@ public sealed class LinkedRootTests
             text);
     }
 
+    [LinuxFact("two folders whose names differ only in case")]
+    public async Task AFolderWhoseNameDiffersFromTheRootOnlyInCase_IsRefused()
+    {
+        // On a file system that tells case apart, real is another folder than Real, so the
+        // guard compares paths exactly there and refuses it.
+        await using var scratch = new Scratch();
+        string real = scratch.Folder("Real", Assembly);
+        string other = scratch.Folder("real", Assembly);
+
+        await using McpClient client = await StartServer(real);
+
+        string inOther = Path.Combine(other, Assembly);
+        var (isError, text) = await FindVault(client, inOther);
+        Assert.True(isError, $"Expected a refusal, got: {text}");
+        Assert.StartsWith(
+            $"Error: ArgumentException: Path is not under any allowed root: {inOther}. Allowed roots: {real}",
+            text);
+
+        (isError, text) = await FindVault(client, Path.Combine(real, Assembly));
+        Assert.False(isError, text);
+    }
+
     [Fact]
     public async Task ALinkMovedWhileTheServerRuns_IsRefused_AndTheFolderItPointedToStaysAllowed()
     {
@@ -147,7 +170,7 @@ public sealed class LinkedRootTests
         Assert.False(byRealPath.IsError, byRealPath.Text);
     }
 
-    [Fact]
+    [WindowsFact("a folder's access rules, set through Windows' access control lists")]
     [SupportedOSPlatform("windows")]
     public async Task ARootWhoseLinksCannotBeRead_EndsTheServerAtStartup_WithALineNamingIt()
     {
@@ -222,10 +245,17 @@ public sealed class LinkedRootTests
 
     /// <summary>
     /// Makes a junction with cmd's mklink, since .NET creates symbolic links only, which need a
-    /// privilege a junction does not.
+    /// privilege on Windows that a junction does not. Linux and macOS have no junctions, and a
+    /// symbolic link there needs no privilege, so the tests read through one in its place.
     /// </summary>
     private static void CreateJunction(string link, string target)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
         var start = new ProcessStartInfo("cmd.exe")
         {
             RedirectStandardOutput = true,
