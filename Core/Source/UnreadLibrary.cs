@@ -41,6 +41,13 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
     // A chain of forwards in valid metadata is one or two steps long; the bound ends a cycle.
     private const int MaxForwards = 8;
 
+    /// <summary>
+    /// What stands for the library of a class of the assembly itself whose base types cannot be
+    /// decoded (<see cref="TypeWalker.UndecodableBase"/>): no library is missing, and
+    /// <see cref="Reason"/> says that the class's base types cannot be decoded.
+    /// </summary>
+    public static readonly UnreadLibrary Undecodable = new(null, null, null, null, null);
+
     /// <summary>The library as an answer names it, <c>Name, Version=…</c>.</summary>
     public string Reference => SymbolResolver.FormatAssembly(Name, Version);
 
@@ -95,12 +102,18 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
     /// <summary>
     /// Why the classes of <paramref name="unread"/> were not read, as an answer says it after
     /// what it left out for want of them. Each class comes with the libraries its references
-    /// name; a class without any is one no reference row attributes to an assembly.
+    /// name; a class without any is one no reference row attributes to an assembly, and one with
+    /// <see cref="Undecodable"/> is a class of the assembly whose base types cannot be decoded.
     /// </summary>
     public static string Reason(IEnumerable<(string Type, IReadOnlyList<UnreadLibrary> Libraries)> unread)
     {
-        var classes = unread.DistinctBy(unreadClass => unreadClass.Type).ToList();
+        var all = unread.DistinctBy(unreadClass => unreadClass.Type).ToList();
+        var undecodable = all.Where(unreadClass => unreadClass.Libraries.Contains(Undecodable))
+            .Select(unreadClass => unreadClass.Type).Order(StringComparer.Ordinal).ToList();
+        var classes = all.Where(unreadClass => !unreadClass.Libraries.Contains(Undecodable)).ToList();
         var clauses = new List<string>();
+        if (undecodable.Count > 0)
+            clauses.Add($"the base types of {string.Join(" and ", undecodable)} cannot be decoded");
 
         // The libraries that were not loaded share one sentence: those the references to one
         // class disagree on are joined by "or", those of several classes by "and".

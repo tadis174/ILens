@@ -12,8 +12,10 @@
     properties, show that ILens names the property for such a field, as it does for a module
     value. FSharpCode2
     compiles a copy of the code moved down by two lines, with one lambda's body and one string
-    changed and one function added. Not consumed by Tests' source code; only its compiled output
-    is inspected by the ILens server during the e2e suite.
+    changed and one function added. New code goes at the end of both Code.fs files, with names
+    no class of the file has yet, since the tests pin generated names that carry a line number,
+    such as viaTask@57, and code added above them would move them. Not consumed by Tests' source
+    code; only its compiled output is inspected by the ILens server during the e2e suite.
 
     Optimized in every configuration, as F# libraries ship. FSharp.Core lands in the output, and
     Tests.csproj puts it beside the fixture in the test output, so that the server reads the

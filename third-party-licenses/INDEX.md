@@ -30,8 +30,9 @@ whose attributions are in `dotnet-runtime-THIRD-PARTY-NOTICES.txt`.
 
 ## Model Context Protocol C# SDK
 - License: `model-context-protocol-LICENSE` (Apache-2.0 / MIT — transition document; covers both)
+- Notice: `model-context-protocol-THIRD-PARTY-NOTICES.txt` (MIT notices of mcpdotnet, the project the SDK grew from, and of Polyfills; Apache-2.0 notice of URI Template Tests)
 - Source: https://github.com/modelcontextprotocol/csharp-sdk, https://csharp.sdk.modelcontextprotocol.io/
-- Notes: see `model-context-protocol-README.md` for the Apache §4(d) NOTICE accountability check. The packages declare the docs site (`csharp.sdk.modelcontextprotocol.io`) as their NuGet `projectUrl`; the GitHub repo is the source of the LICENSE.
+- Notes: see `model-context-protocol-README.md` for the Apache §4(d) NOTICE accountability check. The packages declare the docs site (`csharp.sdk.modelcontextprotocol.io`) as their NuGet `projectUrl`; the GitHub repo is the source of the LICENSE and of the third-party notices.
 - Packages:
   - ModelContextProtocol
   - ModelContextProtocol.Core

@@ -138,7 +138,7 @@ public sealed class TemplateNameTests : IClassFixture<ILensServerFixture>
     }
 
     [Fact]
-    public async Task ANameWithoutItsNamespace_GetsAnErrorThatNamesTheClass()
+    public async Task ANameWithoutItsNamespace_MeansTheClass_AndUnderAnotherNamespaceGetsAnErrorThatNamesIt()
     {
         var path = TemplateNameAssembly.Write();
         try
@@ -148,9 +148,17 @@ public sealed class TemplateNameTests : IClassFixture<ILensServerFixture>
                 ["assembly"] = path,
                 ["type_name"] = "Handle<_GUID>",
             });
+            Assert.True(result.IsError != true, $"Expected an answer, got: {text}");
+            Assert.Contains(" of public class Native.Wrappers.Handle<_GUID>", text.Split('\n')[0]);
+
+            (result, text) = await CallToolExpectingError("list_members", new()
+            {
+                ["assembly"] = path,
+                ["type_name"] = "Wrong.Handle<_GUID>",
+            });
             Assert.True(result.IsError);
             Assert.Equal(
-                "Error: ArgumentException: Type not found: Handle<_GUID>. Types named Handle<_GUID>: Native.Wrappers.Handle<_GUID>.",
+                "Error: ArgumentException: Type not found: Wrong.Handle<_GUID>. Types named Handle<_GUID>: Native.Wrappers.Handle<_GUID>.",
                 text);
         }
         finally

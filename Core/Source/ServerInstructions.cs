@@ -36,6 +36,7 @@ public static class ServerInstructions
         "- search_code: the lines of decompiled code that match a regular expression, in a type, a namespace or " +
         "the whole assembly.\n" +
         "- compare: two builds of an assembly, from the changed types down to the changed lines of one method.\n" +
+        "- digest_types: a SHA-256 per type that changes exactly where compare sees a change.\n" +
         "- find_harmony_dependencies: the members a Harmony mod patches or reaches by reflection.\n" +
         "- list_allowed_roots: the directories above.";
 

@@ -73,6 +73,19 @@ public sealed class InterfaceMemberTests : IClassFixture<ILensServerFixture>
     }
 
     [Fact]
+    public async Task Decompile_OfAnInterface_KeepsSealedOnAMemberWithABodyNoClassCanReplace()
+    {
+        // C# requires sealed there. The decompiler writes it, and the step that takes sealed off
+        // a class's member that overrides nothing leaves an interface's alone.
+        string text = await CallToolText("decompile", new()
+        {
+            ["assembly"] = Path.Combine(_fixtures, "InterfaceShapes.dll"),
+            ["type_name"] = "InterfaceShapes.IEvery<>",
+        });
+        Assert.Contains("\n\tsealed void Fixed()\n", text);
+    }
+
+    [Fact]
     public async Task ListMembers_OnAnInterface_WritesAnOrdinaryMethodPropertyAndEventAlike()
     {
         // The three kinds of member an interface built for an older framework can have, none

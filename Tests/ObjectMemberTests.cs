@@ -379,13 +379,73 @@ public sealed class ObjectMemberTests : IClassFixture<ILensServerFixture>, IClas
         Assert.Equal($"Error: ArgumentException: {path} {reason}", text);
     }
 
+    // Files the test writes under the allowed root: a ZIP archive, as a NuGet package is; the smallest
+    // file the decompiler's reader takes for a single-file bundle, the manifest's offset before the
+    // bundle signature and a manifest of version 1 with no files; 64 zero bytes, which the reader of
+    // PE files takes for an object file of no machine; and the header of an x64 object file, which
+    // keeps the native library's sentence.
+    [Theory]
+    [InlineData("Package.nupkg",
+        "is not a .NET assembly: it is a ZIP archive, such as a NuGet package; unpack it and inspect the assemblies it holds.")]
+    [InlineData("Bundle.exe",
+        "is not a .NET assembly: it is a single-file application, which bundles its assemblies into the program file; inspect them where it was built, or extract them first.")]
+    [InlineData("Zeros.dll", "is not a .NET assembly ILens can read: Unknown file format.")]
+    [InlineData("Object.obj", "is not a .NET assembly: it holds no .NET metadata, as a native library does.")]
+    public async Task AFileThatHoldsNoAssemblyOfItsOwn_GetsASentenceSayingWhatItIs(string file, string reason)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_fixtures, "NoAssemblyOfItsOwn")).FullName;
+        var path = Path.Combine(folder, file);
+        File.Delete(path);
+        switch (file)
+        {
+            case "Package.nupkg":
+                using (var archive = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+                using (var entry = new StreamWriter(archive.CreateEntry("readme.txt").Open()))
+                    entry.Write("text");
+                break;
+            case "Bundle.exe":
+                using (var writer = new BinaryWriter(File.Create(path)))
+                {
+                    byte[] signature =
+                    [
+                        0x8B, 0x12, 0x02, 0xB9, 0x6A, 0x61, 0x20, 0x38, 0x72, 0x7B, 0x93, 0x02, 0x14, 0xD7, 0xA0, 0x32,
+                        0x13, 0xF5, 0xB9, 0xE6, 0xEF, 0xAE, 0x33, 0x18, 0xEE, 0x3B, 0x2D, 0xCE, 0x24, 0xB3, 0x6A, 0xAE,
+                    ];
+                    writer.Write(8L + signature.Length);
+                    writer.Write(signature);
+                    writer.Write(1u);
+                    writer.Write(0u);
+                    writer.Write(0);
+                    writer.Write("bundle");
+                }
+                break;
+            case "Object.obj":
+                var header = new byte[64];
+                header[0] = 0x64;   // IMAGE_FILE_MACHINE_AMD64, 0x8664, little-endian
+                header[1] = 0x86;
+                File.WriteAllBytes(path, header);
+                break;
+            default:
+                File.WriteAllBytes(path, new byte[64]);
+                break;
+        }
+        var (isError, text) = await CallTool(_server.Client, "find_types", new() { ["assembly"] = path });
+        Assert.True(isError);
+        Assert.Equal($"Error: ArgumentException: {path} {reason}", text);
+    }
+
     // A native library of the runtime the tests run on, copied under the allowed root.
     [Fact]
     public async Task ANativeLibrary_GetsASentenceSayingItIsNoAssembly()
     {
         var folder = Directory.CreateDirectory(Path.Combine(_fixtures, "NativeLibrary")).FullName;
-        var path = Path.Combine(folder, "hostpolicy.dll");
-        File.Copy(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "hostpolicy.dll"), path, overwrite: true);
+        // The runtime's host library, as each system names a native library: an ELF file on Linux
+        // and a Mach-O file on macOS.
+        var name = OperatingSystem.IsWindows() ? "hostpolicy.dll"
+            : OperatingSystem.IsMacOS() ? "libhostpolicy.dylib"
+            : "libhostpolicy.so";
+        var path = Path.Combine(folder, name);
+        File.Copy(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), name), path, overwrite: true);
         var (isError, text) = await CallTool(_server.Client, "find_types", new() { ["assembly"] = path });
         Assert.True(isError);
         Assert.Equal(

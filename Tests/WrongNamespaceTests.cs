@@ -6,7 +6,9 @@ namespace Tests;
 /// <summary>
 /// End-to-end tests for a type name that finds no type while types of its own name lie in
 /// another namespace or in another class: the answer names them, so a caller who wrote the
-/// wrong namespace, or left out the class a type is nested in, gets the name to ask by.
+/// wrong namespace, or left out the class a type is nested in, gets the name to ask by. A name
+/// without its namespace that one type bears means that type, and one that several bear is an
+/// error naming them.
 /// <para>
 /// CallShapes declares a class Badge in each of the namespaces CallShapes.Namesakes.Alpha and
 /// Beta, a class Entry nested in each of its classes Box and Bag, and the classes Visitor and
@@ -78,8 +80,6 @@ public sealed class WrongNamespaceTests : IClassFixture<ILensServerFixture>
     }
 
     [Theory]
-    // A name without a namespace.
-    [InlineData("Badge", $"Types named Badge: {Badges}.")]
     // No class named Entry stands where the name puts one, so each class named Entry is named,
     // nested in whichever class.
     [InlineData("CallShapes.Entry", "Types named Entry: CallShapes.Namesakes.Bag.Entry, CallShapes.Namesakes.Box.Entry.")]
@@ -104,6 +104,139 @@ public sealed class WrongNamespaceTests : IClassFixture<ILensServerFixture>
                 ? $"Error: ArgumentException: Type not found: {typeName}."
                 : $"Error: ArgumentException: Type not found: {typeName}. {named}",
             text);
+    }
+
+    // Each tool that needs the type's code, with what its answer about CallShapes.Gauge holds.
+    public static TheoryData<string, string?, string?, string> ToolsAnsweringForGauge => new()
+    {
+        { "decompile", null, null, "public class Gauge" },
+        { "list_members", null, null, " of public class CallShapes.Gauge:" },
+        { "find_methods", null, null, "CallShapes.Gauge..ctor()" },
+        { "search_code", "regex", "Level", " in CallShapes.Gauge:" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ToolsAnsweringForGauge))]
+    public async Task ANameWithoutItsNamespace_ThatOneTypeBears_MeansThatType(
+        string toolName, string? parameter, string? value, string expected)
+    {
+        var arguments = new Dictionary<string, object?>
+        {
+            ["assembly"] = _callShapesPath,
+            ["type_name"] = "Gauge",
+        };
+        if (parameter is not null)
+            arguments[parameter] = value;
+
+        string text = await CallToolText(toolName, arguments);
+
+        Assert.Contains(expected, text);
+    }
+
+    [Theory]
+    // A class nested in another is named with that class before it.
+    [InlineData("Box.Entry", "1 member of public class CallShapes.Namesakes.Box.Entry:")]
+    // A name without a count of type parameters means the type without type parameters, as
+    // with its namespace, and a stated count the generic type.
+    [InlineData("Visitor", "1 member of public class CallShapes.Namesakes.Visitor:")]
+    [InlineData("Visitor<>", "1 member of public class CallShapes.Namesakes.Visitor<TResult>:")]
+    public async Task ANameWithoutItsNamespace_IsReadAsAFullNameIs(string typeName, string header)
+    {
+        string text = await CallToolText("list_members", new()
+        {
+            ["assembly"] = _callShapesPath,
+            ["type_name"] = typeName,
+        });
+
+        Assert.Equal(header, text.Split('\n')[0]);
+    }
+
+    [Theory]
+    // Two classes bear the name in different namespaces.
+    [InlineData("Badge", $"Type name 'Badge' matches 2 types: {Badges}. Name one as listed.")]
+    // A class nested in another needs that class before its name, so the name finds none.
+    [InlineData("Entry", "Type not found: Entry. Types named Entry: CallShapes.Namesakes.Bag.Entry, CallShapes.Namesakes.Box.Entry.")]
+    // Part of the namespace is no name without the namespace.
+    [InlineData("Namesakes.Visitor", "Type not found: Namesakes.Visitor. Types named Visitor: CallShapes.Namesakes.Visitor, CallShapes.Namesakes.Visitor<>.")]
+    public async Task ANameWithoutItsNamespace_ThatNoSingleTypeBears_IsAnError(string typeName, string error)
+    {
+        var (result, text) = await CallToolExpectingError("list_members", new()
+        {
+            ["assembly"] = _callShapesPath,
+            ["type_name"] = typeName,
+        });
+
+        Assert.True(result.IsError, $"Expected an error, got: {text}");
+        Assert.Equal($"Error: ArgumentException: {error}", text);
+    }
+
+    [Fact]
+    public async Task Analyze_OnANameWithoutItsNamespace_OfATypeTheAssemblyReferences_AnswersForThatType()
+    {
+        string text = await CallToolText("analyze", new()
+        {
+            ["assembly"] = _externalUserPath,
+            ["type_name"] = "Kettle",
+            ["kind"] = "used_by",
+            ["limit"] = 0,
+        });
+
+        Assert.StartsWith("9 users of ExternalLib.Extended.Kettle", text);
+    }
+
+    [Fact]
+    public async Task Compare_OnANameWithoutItsNamespace_FindsTheTypeInTheBuildThatHasIt()
+    {
+        string text = await CallToolText("compare", new()
+        {
+            ["assembly_a"] = Path.Combine(_folder, "BaseShift.dll"),
+            ["assembly_b"] = Path.Combine(_folder, "BaseShift2.dll"),
+            ["type_name"] = "Banner",
+        });
+
+        Assert.Equal("2 member changes in BaseShift.Sides.Banner, which only B has:", text.Split('\n')[0]);
+    }
+
+    [Fact]
+    public async Task Compare_OnANameWithoutItsNamespace_OfATypeBothBuildsReference_SaysWhereItComesFrom()
+    {
+        var (result, text) = await CallToolExpectingError("compare", new()
+        {
+            ["assembly_a"] = _externalUserPath,
+            ["assembly_b"] = _externalUserPath,
+            ["type_name"] = "Kettle",
+        });
+
+        Assert.True(result.IsError, $"Expected an error, got: {text}");
+        Assert.Equal($"Error: ArgumentException: Type 'Kettle' is not defined in either assembly; it comes from {Origin}.", text);
+    }
+
+    [Fact]
+    public async Task Compare_OnANameWithoutItsNamespace_ThatFindsAnotherTypeInEachBuild_IsAnErrorNamingBoth()
+    {
+        string a = ForwardingAssembly.Write(_folder, $"OldKettle_{Guid.NewGuid():N}", new Version(1, 0, 0, 0),
+            "Core", new Version(3, 0, 0, 0), forwarded: [], referenced: [("Old", "Kettle")], defined: []);
+        string b = ForwardingAssembly.Write(_folder, $"NewKettle_{Guid.NewGuid():N}", new Version(1, 0, 0, 0),
+            "Core", new Version(3, 0, 0, 0), forwarded: [], referenced: [("New", "Kettle")], defined: []);
+        try
+        {
+            var (result, text) = await CallToolExpectingError("compare", new()
+            {
+                ["assembly_a"] = a,
+                ["assembly_b"] = b,
+                ["type_name"] = "Kettle",
+                ["member_name"] = "Brew",
+            });
+
+            Assert.True(result.IsError, $"Expected an error, got: {text}");
+            Assert.Equal(
+                "Error: ArgumentException: Type name 'Kettle' matches Old.Kettle in A and New.Kettle in B. Name one as listed.",
+                text);
+        }
+        finally
+        {
+            BurstShapedAssembly.TryDelete(a, b);
+        }
     }
 
     [Fact]

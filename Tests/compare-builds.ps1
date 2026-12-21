@@ -177,7 +177,9 @@
 # or of the calls file: the call, the first line of both answers, the lines
 # below it that one build gave more often than the other, each as often as it is
 # over, and a line "~ shared lines in another order" where the lines below it that
-# both answers hold equally often stand in another order. What the run writes to its
+# both answers hold equally often stand in another order. That mark stands in for a
+# diff by position, which would cost far more code and report lines for a case that
+# stored runs did not show. What the run writes to its
 # output from the point its output directory is made, and its exit code last, go to
 # output.txt there as well, recheck-output.txt for a re-check, so that
 # Tests/compare-runs.ps1 can hold two runs alike.
@@ -659,6 +661,11 @@ function Split-Outside([string]$text, [string]$separator) {
 # Roles is null for a line that ends in no accessors, and Methods is empty where the line
 # names none.
 function Split-Declaration([string]$line) {
+    # The words list_members writes before a property's, field's or event's type: the
+    # accessibility, the modifiers, and ref or ref readonly before the type a property
+    # returns by reference. No type is written as one of them, since each is a keyword.
+    $memberModifiers = 'public', 'private', 'protected', 'internal', 'static', 'abstract', 'sealed',
+        'override', 'virtual', 'extern', 'const', 'readonly', 'volatile', 'event', 'ref'
     $declaration = $line -replace '^\[Obsolete\] ', ''
     $methods = @()
     if ($declaration -match '^(?<head>.+)  \[(?<methods>[^\[\]]+)\]$') {
@@ -673,15 +680,43 @@ function Split-Declaration([string]$line) {
         $declaration = $Matches.head
         $roles = @([regex]::Matches($Matches.accessors, '(get|set|init);') | ForEach-Object { $_.Groups[1].Value })
     }
-    # A constant's ends with its value, which may hold any text a literal holds.
-    elseif ($declaration.Contains(' = ')) {
-        $declaration = $declaration.Substring(0, $declaration.IndexOf(' = ', [System.StringComparison]::Ordinal))
+    # The type is the first word after the modifiers, and the name everything after the
+    # type, since F# writes names that hold spaces, as "NoComparison or CustomComparison",
+    # or begin with a bracket, as "[<CustomComparison>]".
+    $words = [System.Collections.Generic.List[string]]::new()
+    $ends = [System.Collections.Generic.List[int]]::new()
+    $start = 0
+    foreach ($place in @(Get-OutsidePlaces $declaration ' ') + $declaration.Length) {
+        if ($place -gt $start) { $words.Add($declaration.Substring($start, $place - $start)); $ends.Add($place) }
+        $start = $place + 1
     }
-    $words = @(Split-Outside $declaration ' ' | Where-Object { $_ })
-    $name = $words[-1]
+    # A line of one word names no type; it is taken as the name.
+    if ($words.Count -lt 2) {
+        return [pscustomobject]@{
+            Name = $declaration.Trim(); IndexTypes = @(); Type = $null; Roles = $roles; Static = $false; Methods = $methods
+        }
+    }
+    $typeAt = 0
+    while ($typeAt -lt $words.Count - 2 -and $memberModifiers -ccontains $words[$typeAt]) { $typeAt++ }
+    # A type may go on in words of its own, which belong to it: a modifier C# writes as no
+    # keyword, as in "int modopt(System.Runtime.CompilerServices.IsConst)", and an unmanaged
+    # function pointer's calling convention, as in "delegate* unmanaged[Cdecl]<int, void>".
+    $typeEnd = $typeAt
+    while ($typeEnd -lt $words.Count - 2 -and ($words[$typeEnd + 1] -cmatch '^mod(opt|req)\(' -or
+            ($words[$typeEnd].EndsWith('delegate*') -and $words[$typeEnd + 1] -cmatch '^unmanaged\b'))) { $typeEnd++ }
+    $modifiers = if ($typeAt) { $words[0..($typeAt - 1)] } else { @() }
+    $name = $declaration.Substring($ends[$typeEnd] + 1)
+    # A constant's line ends with its value, which may hold any text a literal holds, but
+    # holds " = " only within quotes, while an F# name may hold it anywhere.
+    if ($null -eq $roles -and $modifiers -ccontains 'const') {
+        $equals = @(Get-OutsidePlaces $name '=' | Where-Object { $_ -gt 0 -and $_ -lt $name.Length - 1 -and $name[$_ - 1] -eq ' ' -and $name[$_ + 1] -eq ' ' })
+        if ($equals.Count) { $name = $name.Substring(0, $equals[-1] - 1) }
+    }
     $indexTypes = @()
-    $open = @(Get-OutsidePlaces $name '[')
-    if ($open.Count) {
+    # A bracket that begins the name belongs to it, and so does one after a space of the
+    # name; one right after a name without spaces opens an indexer's parameters.
+    $open = @(Get-OutsidePlaces $name '[' | Where-Object { $_ -gt 0 })
+    if ($open.Count -and $name.EndsWith(']') -and -not @(Get-OutsidePlaces $name.Substring(0, $open[0]) ' ').Count) {
         foreach ($parameter in Split-Outside $name.Substring($open[0] + 1, $name.Length - $open[0] - 2) ',') {
             # A parameter reads "[params ]Type name[ = default]", its type with the in
             # before it that a parameter passed as in takes, and its name empty where the
@@ -694,10 +729,8 @@ function Split-Declaration([string]$line) {
         }
         $name = $name.Substring(0, $open[0])
     }
-    # The words before the type and the name are the modifiers.
-    $modifiers = if ($words.Count -gt 2) { $words[0..($words.Count - 3)] } else { @() }
     return [pscustomobject]@{
-        Name = $name; IndexTypes = $indexTypes; Type = $words[-2]; Roles = $roles
+        Name = $name; IndexTypes = $indexTypes; Type = $words[$typeAt..$typeEnd] -join ' '; Roles = $roles
         Static = $modifiers -ccontains 'static'; Methods = $methods
     }
 }
@@ -764,8 +797,11 @@ function Get-ListedMembers([string]$type, $answer, [System.Collections.Generic.L
             continue
         }
         # An accessor's IL name keeps an explicit implementation's interface before the
-        # role and writes the member's own name without the @ C# sets before a keyword.
-        $dot = $member.Name.LastIndexOf('.')
+        # role and writes the member's own name without the @ C# sets before a keyword. The
+        # interface ends at the last dot outside brackets, since a name in brackets may
+        # hold one.
+        $dot = @(Get-OutsidePlaces $member.Name '.')
+        $dot = if ($dot.Count) { $dot[-1] } else { -1 }
         $qualifier = $member.Name.Substring(0, $dot + 1)
         $own = $member.Name.Substring($dot + 1) -replace '^@', ''
         # An event's accessors take a handler of its type; a property's setter takes its

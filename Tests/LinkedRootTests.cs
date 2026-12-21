@@ -221,7 +221,7 @@ public sealed class LinkedRootTests
     {
         private readonly string _name = "ILens-linked-" + Guid.NewGuid().ToString("N");
 
-        public Scratch() => Root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), _name)).FullName;
+        public Scratch() => Root = Directory.CreateDirectory(Path.Combine(TempFolder.Path, _name)).FullName;
 
         public string Root { get; }
 

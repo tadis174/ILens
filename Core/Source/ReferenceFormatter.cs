@@ -474,7 +474,7 @@ public static class ReferenceFormatter
         var current = type;
         for (var depth = 0; depth < maxDepth; depth++)
         {
-            var baseClass = current.DirectBaseTypes.FirstOrDefault();
+            var baseClass = TypeWalker.DirectBases(current).FirstOrDefault();
             if (baseClass is null || baseClass.Kind == TypeKind.Interface)
                 return null;
             if (baseClass.GetDefinition() is not { } definition || definition.ParentModule != type.ParentModule)

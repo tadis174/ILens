@@ -16,13 +16,14 @@ public sealed class ToolSchemaTests : IClassFixture<ILensServerFixture>
     /// that loads the whole tool list pays for these characters in every session, whether or not
     /// it calls a tool, so growth beyond this is a decision to raise the ceiling, not a side effect.
     /// </summary>
-    private const int Ceiling = 16977;
+    private const int Ceiling = 17785;
 
     /// <summary>
     /// The tools that list nothing and so take no limit: decompile answers with one type or
-    /// member, and list_allowed_roots with the few roots the server was started with.
+    /// member, digest_types with one line for each name it is given, and list_allowed_roots with
+    /// the few roots the server was started with.
     /// </summary>
-    private static readonly string[] ToolsWithoutLimit = ["decompile", "list_allowed_roots"];
+    private static readonly string[] ToolsWithoutLimit = ["decompile", "digest_types", "list_allowed_roots"];
 
     /// <summary>
     /// The tools that take parameter_types. Each splits a text that holds several patterns, such

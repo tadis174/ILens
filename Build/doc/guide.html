@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ILens 15 — User Guide</title>
+<title>ILens 16 — User Guide</title>
 <style>
 :root {
   --brand-green:        #008800;
@@ -151,7 +151,7 @@ ul.tight li { margin: 0.3rem 0; }
   </div>
   <div class="header-text">
     <h1>ILens</h1>
-    <p class="version">Version 15 — user guide</p>
+    <p class="version">Version 16 — user guide</p>
     <p class="tagline">MCP server for inspecting .NET assemblies</p>
   </div>
 </div>
@@ -209,7 +209,7 @@ question is, which is why the baseline column repeats.</p>
 </table>
 
 <p class="caption">Measured against <code>ICSharpCode.Decompiler.dll</code> 11.2.0.10050 on
-2026-12-11; token figures are character counts divided by 4, not a real tokenizer.</p>
+2026-12-21; token figures are character counts divided by 4, not a real tokenizer.</p>
 
 <p>ILens turns assembly inspection into bounded, targeted lookups instead of full-file dumps —
 which is what makes it cheap enough to leave registered as an always-available tool.</p>
@@ -220,14 +220,15 @@ which is what makes it cheap enough to leave registered as an always-available t
 discovery (finding types and methods by name or signature), inspection (a type's members,
 cross-reference analysis, and what a Harmony mod depends on), decompilation (C# source for a
 type or member, and a pattern search through it), and comparison (what differs between two
-builds). It is read-only, inspects only assemblies under the directories named by
+builds, and a digest for each type that shows whether the type changed). It is read-only, inspects only assemblies under the directories named by
 <code>--allow-root</code>, makes no network calls, and ships as a single self-contained Windows
 binary.</p>
 
 <p><strong>Scope.</strong> ILens is built for inspecting C# assemblies, and its output is C#.
 The metadata-driven tools — <code>find_types</code>, <code>find_methods</code>,
 <code>list_members</code>, <code>analyze</code> — read language-agnostic metadata and work on an
-assembly produced by any .NET language. <code>decompile</code> and <code>analyze</code>'s
+assembly produced by any .NET language. So does <code>digest_types</code>, which reads metadata
+and IL and writes no C#. <code>decompile</code> and <code>analyze</code>'s
 <code>call_sites</code> kind always emit C#, and <code>search_code</code> searches that C#. An
 assembly compiled from F#, VB.NET, or C++/CLI still decompiles, but constructs the source
 language has and C# does not may render unfaithfully.</p>
@@ -324,9 +325,12 @@ in a root of their own and still resolve when the mod is decompiled.</p>
 <p>Three more options exist. <code>--max-total-size &lt;MB&gt;</code> sets the memory budget
 described under <a href="#security">Security model</a>. <code>--max-search-seconds &lt;n&gt;</code>
 sets how long one <code>search_code</code> call may decompile before it answers with how far it
-came, 45 seconds unless given. A client built on the MCP SDK's defaults gives up on a request
+came, 45 seconds unless given. The same limit, counted from the call's start, bounds how long
+<a href="#tool-compare"><code>compare</code></a>'s type and member lists read changed bodies in
+C#. A client built on the MCP SDK's defaults gives up on a request
 after 60 seconds, and the 45 seconds leave a call the time to finish its answer within that, with
-room for a slower machine; with 0, each call finishes at least one type. <code>--version</code> prints the
+room for a slower machine; with 0, each <code>search_code</code> call finishes at least one type,
+and <code>compare</code> reads no body in C# for its lists. <code>--version</code> prints the
 installed version and exits. Any other argument stops the server at startup.</p>
 
 <p class="muted">For the equivalent <code>claude mcp add</code> CLI command see
@@ -423,7 +427,7 @@ neither ILens's search nor that one reads a <code>.deps.json</code>.</li>
 
 <h2 id="tools">Tool reference</h2>
 
-<p>Nine tools, all read-only. Every tool except <code>list_allowed_roots</code> takes an
+<p>Ten tools, all read-only. Every tool except <code>list_allowed_roots</code> takes an
 <code>assembly</code> path that must resolve inside a configured allow-root;
 <code>compare</code> takes two, <code>assembly_a</code> and <code>assembly_b</code>. The path and
 budget errors every assembly-loading tool shares are collected under
@@ -445,7 +449,8 @@ other value a parameter does not take is an error, see
 <h3 id="tools-conventions">Conventions every tool shares</h3>
 
 <p id="conv-lists"><strong>Lists.</strong> Every tool that answers with a list takes
-<code>limit</code> (default 100); only <code>decompile</code> and <code>list_allowed_roots</code>
+<code>limit</code> (default 100); only <code>decompile</code>, <code>list_allowed_roots</code> and
+<a href="#tool-digest_types"><code>digest_types</code></a>, which answers each name it is given,
 take none. The answer opens with a header that counts every entry, not just the ones shown, and
 an empty answer is the header's own form, <code>No types</code> or <code>No users of ...</code>,
 so it cannot be mistaken for a truncated one. When the limit cuts the list, a line after it says by
@@ -535,13 +540,30 @@ name, so a name the assembly gives only to generic types of its own means the ty
 parameters it references or forwards. A name several generic types share, such as
 <code>System.Func</code>, is an error that lists them. <code>compare</code> first reads a name as
 written in both builds, so a class only one build has is answered as that build's, and a name
-without brackets that finds a different class in each build is an error naming both:
+without brackets or without its namespace that finds a different class in each build is an error
+naming both, also with <code>member_name</code>:
 <code>Type name 'BaseShift.Arity.Crate' matches BaseShift.Arity.Crate&lt;&gt; in A and
 BaseShift.Arity.Crate&lt;,&gt; in B. Name one as listed.</code> An array type written as C#
 writes it, <code>byte[]</code> or <code>Shop.Part[][,]</code>, is taken by <code>analyze</code>
 with kind <code>extension_methods</code> and by <code>decompile</code>, <code>analyze</code> and
 <code>compare</code> with <code>member_name</code>, to find the extension methods code can call
 on such an array; every other question refuses it.</p>
+<p><code>type_name</code> may leave out the namespace where one type bears the name:
+<code>list_members</code> on <code>ICSharpCode.Decompiler.dll</code> with <code>type_name</code>
+<code>CSharpDecompiler</code> answers for
+<code>ICSharpCode.Decompiler.CSharp.CSharpDecompiler</code>. A name is read so only where no type
+bears it as a full name, so a full name always means its own type. The types the assembly defines,
+references and forwards count alike, and arity chooses among them as for a full name. A class
+nested in another is named with that class before it: in <code>CallShapes.dll</code>,
+<code>Box.Entry</code> means <code>CallShapes.Namesakes.Box.Entry</code>, while <code>Entry</code>
+alone finds nothing, and neither does a name with part of the namespace, such as
+<code>Namesakes.Visitor</code>. A name several types bear is an error that lists them:
+<code>Type name 'Badge' matches 2 types: CallShapes.Namesakes.Alpha.Badge,
+CallShapes.Namesakes.Beta.Badge. Name one as listed.</code> A name under a namespace the type is
+not in, such as <code>CallShapes.Badge</code>, is the error <code>Type not found: ...</code>, which
+names the types of that name. The element of an array type may leave out its namespace too, as in
+<code>Reel[]</code> for <code>CallShapes.Arrays.Reel[]</code>. <code>digest_types</code> reads
+each name in <code>type_names</code> as the other tools read <code>type_name</code>.</p>
 
 <p id="conv-member-lookup"><strong>Member lookup.</strong> <code>decompile</code>,
 <code>analyze</code> and <code>compare</code> find a member of <code>type_name</code> by
@@ -706,7 +728,8 @@ fits only a type without them, <code>[]</code> fits only an array of one dimensi
 <p id="conv-generated"><strong>Generated code.</strong> The tools that list types or members,
 <code>find_types</code>, <code>find_methods</code>, <code>list_members</code>,
 <code>search_code</code>, <code>analyze</code> and <code>compare</code>, take
-<code>include_compiler_generated</code>. Left false, they hide what the compiler or a source
+<code>include_compiler_generated</code>. <code>digest_types</code> has no such switch: its digest
+leaves out generated members, as <code>compare</code> does by default. Left false, the tools hide what the compiler or a source
 generator created: closures, lambdas, iterator and async state machines, anonymous types,
 backing fields and the other fields a compiler adds beside the member they belong to, the field
 an enum keeps its value in, <code>&lt;PrivateImplementationDetails&gt;</code>, Unity and Burst
@@ -868,15 +891,15 @@ question that reads code is refused there rather than answered from them, where 
 would read as a fact about the library and a placeholder as the member's code:
 <code>analyze</code> with <code>used_by</code>, <code>instantiated_by</code>,
 <code>read_by</code>, <code>assigned_by</code>, <code>call_sites</code> or <code>uses</code>,
-<code>decompile</code>, <code>search_code</code>, and <code>find_harmony_dependencies</code>. The
-error says where to ask instead, here for <code>System.Collections.dll</code> of the .NET 10
+<code>decompile</code>, <code>search_code</code>, <code>digest_types</code>, and
+<code>find_harmony_dependencies</code>. The error says where to ask instead, here for <code>System.Collections.dll</code> of the .NET 10
 reference pack:</p>
 <pre><code>Error: ArgumentException: This assembly is a reference assembly, which holds a library's declarations without their code, so 'used_by' cannot be answered from it; ask the build the library runs as. exposed_by, extension_methods, applied_to, overridden_by, implemented_by and implements read declarations alone and answer here.</code></pre>
 <p><code>decompile</code> answers, for a whole type and for any member alike: <code>This assembly
 is a reference assembly, which holds a library's declarations without their code, so there is no
 code to decompile; ask the build the library runs as. find_methods and list_members read
 declarations alone and answer here.</code> <code>search_code</code> answers the same, with
-<code>no code to search</code>. The build the library runs as is the one the runtime loads, such
+<code>no code to search</code>, and <code>digest_types</code> with <code>no code to digest</code>. The build the library runs as is the one the runtime loads, such
 as the library of the same name in the installed .NET's <code>shared</code> folder for a .NET
 reference pack. <code>compare</code> compares no body of a reference assembly and says so beneath
 its lists.</p>
@@ -909,7 +932,8 @@ the code of two methods breaks off:</p>
 <p>The line ends the answers of <code>analyze</code> with <code>used_by</code>,
 <code>instantiated_by</code>, <code>read_by</code>, <code>assigned_by</code>,
 <code>call_sites</code> or <code>uses</code>, of <code>search_code</code> and of
-<code>find_harmony_dependencies</code>; in <code>compare</code> it begins
+<code>find_harmony_dependencies</code>. In <code>digest_types</code> it begins
+<code>Not read:</code> and names such methods of the types asked for; in <code>compare</code> it begins
 <code>Not compared:</code> and names with each method the builds in which its code breaks off,
 <code>BrokenBody.Shapes.Cut() in A and B</code>. One method is named alone, <code>Not checked: the
 code of BrokenBody.Shapes.Cut() past where it breaks off inside an instruction</code>; of more,
@@ -939,7 +963,8 @@ matches nothing: <code>parameter_types holds an empty pattern, as a comma with n
 between two commas writes; give each parameter's type.</code></p>
 <p>A required parameter left out or null is <code>Missing required argument 'kind'.</code> An
 exact <code>type_name</code> or <code>namespace</code> that names nothing is an error too, not an
-empty answer; <code>analyze</code>, which answers about types the assembly only uses, ends its
+empty answer. <code>digest_types</code> writes the error on the line of the name that finds no type
+and answers the other names. <code>analyze</code>, which answers about types the assembly only uses, ends its
 empty answer about such a name with a line saying that the assembly neither defines nor
 references a type of that name. A silently dropped filter, or a value read as another one, would
 return a plausible answer to a question nobody asked.</p>
@@ -977,7 +1002,8 @@ must agree.</dd>
 <dd>Exact namespace of the declaring type, e.g. <code>System.IO</code>; its sub-namespaces are
 not included.</dd>
 <dt><code>type_name</code> <span class="badge badge-optional">optional</span> <code>string</code></dt>
-<dd>Fully qualified declaring type, e.g. <code>System.IO.File</code>. An exact name asserts that
+<dd>Declaring type, e.g. <code>System.IO.File</code>, whose namespace may be left out where one
+type bears the name, see <a href="#conv-names">names</a>. An exact name asserts that
 the type exists, so a name that finds no type is an error rather than an empty list. A
 compiler-generated type named here has its methods listed whatever
 <code>include_compiler_generated</code> says, except the global type <code>&lt;Module&gt;</code>
@@ -1058,8 +1084,8 @@ after any <code>Not shown:</code> line, whatever <code>accessibility</code> is a
 <h4>Errors</h4>
 <ul class="tight">
 <li>Both <code>type_name</code> and <code>type_name_contains</code> given:
-<code>type_name and type_name_contains are mutually exclusive — type_name is an exact fully
-qualified name, type_name_contains is a substring of the short name. Pass whichever one you
+<code>type_name and type_name_contains are mutually exclusive — type_name is the exact name
+of one type, type_name_contains is a substring of the short name. Pass whichever one you
 mean.</code></li>
 <li><code>type_name</code> names no type the assembly defines: it finds none, a type the
 assembly only references or forwards, or several types of the name. The messages are under
@@ -1183,7 +1209,8 @@ arguments each call passes.</p>
 <dt><code>assembly</code> <span class="badge badge-required">required</span> <code>string</code></dt>
 <dd>Path to the .NET assembly to inspect (must be under an allowed root).</dd>
 <dt><code>type_name</code> <span class="badge badge-required">required</span> <code>string</code></dt>
-<dd>Fully qualified type name, e.g. <code>System.IO.File</code>. A type the assembly only
+<dd>Type name, e.g. <code>System.IO.File</code>, whose namespace may be left out where one type
+bears the name, see <a href="#conv-names">names</a>. A type the assembly only
 references or forwards is answered from the assembly's references to it, and an array type such
 as <code>byte[]</code> is taken by kind <code>extension_methods</code> and with
 <code>member_name</code>; see <em>Types from other assemblies</em> and <em>Extension methods</em>
@@ -1304,6 +1331,20 @@ Lib, Version=1.0.0.0</code> and nothing more, giving the folder that holds that 
 <code>call_sites</code> end with the line that names every such method of the assembly, and
 <code>uses</code> with the line where the code of the method asked about breaks off, its lambdas,
 local functions, iterator and async body included.</p>
+<p>An obfuscator or a damaged file can leave a class whose base types cannot be decoded. The
+questions that look through every class for overrides or implementations pass over that class and
+the classes derived from it. <code>implements</code>, <code>implemented_by</code> and
+<code>overridden_by</code> end with a line that names the class, here for a test assembly in which
+<code>Shop.Item</code> is such a class:</p>
+<pre><code>1 implementation of Shop.IUse.Use() [declared]:
+Shop.Plain.Use()
+Not checked: Shop.Item and the classes derived from it; the base types of Shop.Item cannot be decoded</code></pre>
+<p><code>used_by</code> and <code>call_sites</code> on a method read the code of such classes as
+well. On a public member of a class that is not sealed, which one of these classes could bind to an
+interface member, <code>used_by</code>, <code>read_by</code>, <code>assigned_by</code> and
+<code>call_sites</code> end with <code>Not checked: whether it implements an interface member;
+the base types of Shop.Item cannot be decoded</code>, or <code>more interface members</code> where
+some were found.</p>
 <p><strong>Who uses a type.</strong> <code>used_by</code> on a type lists the types and members
 that name it: in their code, their signatures, their base types and interfaces, the constraints
 on their type parameters or their attributes, using a member the type declares included. An
@@ -1903,6 +1944,9 @@ a file name.</code>, or for a <code>.deps.json</code> a last clause such as <cod
 manifest, Read.deps.json, names a folder outside the NuGet package folders.</code> These three
 kinds run a reference search of their own, which would look up such a name or folder without
 the checks ILens makes; every other kind answers such an assembly as usual.</li>
+<li>A question that needs the base types of a class whose base types cannot be decoded, such as
+<code>overridden_by</code> on a method of that class or of one derived from it: <code>The base
+types of Shop.Item cannot be decoded.</code></li>
 <li>The type or the member does not resolve, the name finds several overloads, two base interfaces
 that do not derive from one another declare it, or a base type another assembly defines,
 <code>System.Object</code> included, declares the member — see <a href="#conv-member-lookup">member lookup</a>
@@ -1936,7 +1980,7 @@ without including or running Harmony.</p>
 one member stands together. A line holds its first word, the target, <code>&lt;-</code>, the
 method that depends on it, or the class for a target a class names itself, and in brackets how
 the target was found. The answer for <code>HarmonyMod.dll</code>, a test assembly of the ILens
-repository, has 373 lines; ten of them, in the answer's order:</p>
+repository, has 401 lines; ten of them, in the answer's order:</p>
 <pre><code>Postfix ? &lt;- HarmonyMod.LoopPatches.AfterAny [PatchCall in HarmonyMod.LoopPatches.Apply] ×3
 Prefix HarmonyMod.TargetA.Compute(int) &lt;- HarmonyMod.FieldAccessPatch.Prefix [TypedAttribute]
 Postfix HarmonyMod.TargetA.PrivateMethod &lt;- HarmonyMod.StringTargetedPatch.Postfix [StringTargeted]
@@ -2284,7 +2328,8 @@ whether each target and lookup still binds and what changed in it.</p>
 <dt><code>assembly</code> <span class="badge badge-required">required</span> <code>string</code></dt>
 <dd>Path to the .NET assembly to inspect (must be under an allowed root).</dd>
 <dt><code>type_name</code> <span class="badge badge-required">required</span> <code>string</code></dt>
-<dd>Fully qualified type name, e.g. <code>System.IO.File</code>. A compiler-generated type named
+<dd>Type name, e.g. <code>System.IO.File</code>, whose namespace may be left out where one type
+bears the name, see <a href="#conv-names">names</a>. A compiler-generated type named
 here has its members listed whatever <code>include_compiler_generated</code> says, but for the
 global type <code>&lt;Module&gt;</code> where it holds functions or variables the code wrote, as in a
 C++/CLI library: its members are judged by their own names, see <em>The global type</em> below.</dd>
@@ -2369,7 +2414,10 @@ counts as an override only where a base class has a virtual member of its name a
 the runtime reads it. So an F# class's abstract member reads as C# writes it,
 <code>public virtual int Area { get; }</code> with a default implementation and
 <code>public abstract int Value { get; }</code> without one, and an F# struct's interface members
-carry no <code>override</code>. A method whose code lies outside the assembly by its own flags, a
+carry no <code>override</code>. An F# class's explicit interface implementation carries no
+<code>virtual</code>, <code>private void System.IDisposable.Dispose()</code>, and the
+<code>Dispose()</code> a C++/CLI destructor becomes reads <code>public void Dispose()</code> where
+it overrides nothing. A method whose code lies outside the assembly by its own flags, a
 <code>DllImport</code>, an internal call to the runtime or native code, has <code>extern</code>, as
 C# declares it, and so has a property or event whose accessors all are such methods. A delegate's
 methods get no <code>extern</code>, and neither does a method whose body was merely left out, as in
@@ -2526,8 +2574,8 @@ type.</p>
 <dt><code>assembly</code> <span class="badge badge-required">required</span> <code>string</code></dt>
 <dd>Path to the .NET assembly to inspect (must be under an allowed root).</dd>
 <dt><code>type_name</code> <span class="badge badge-required">required</span> <code>string</code></dt>
-<dd>Fully qualified type name, e.g. <code>System.IO.File</code>; see
-<a href="#conv-names">names</a>. With <code>member_name</code>, it may also be an array type as
+<dd>Type name, e.g. <code>System.IO.File</code>, whose namespace may be left out where one type
+bears the name, see <a href="#conv-names">names</a>. With <code>member_name</code>, it may also be an array type as
 C# writes it, such as <code>byte[]</code> or <code>int[,]</code>, to read an extension method
 code can call on such an array.</dd>
 <dt><code>member_name</code> <span class="badge badge-optional">optional</span> <code>string</code></dt>
@@ -2623,10 +2671,29 @@ public override int Invoke(int x)
 {
 	return inLambda(x);
 }</code></pre>
-<p><strong>F# members.</strong> The decompiled code writes an F# class's abstract member as
-<code>virtual</code> or <code>abstract</code>, and an F# struct's interface members without
-<code>override</code>, since F# marks none of its members as introducing a slot. The constraints
-on the type parameters of a generic F# method that introduces its slot are left out.</p>
+<p><strong>Members that failed to decompile.</strong> A member whose code the decompiler reads but
+fails to write as C# comes with one line in its body that names the error's type and message; code it
+cannot read at all fails the call, see Errors. <code>search_code</code> and
+<code>compare</code> read the same line. Here a test assembly makes a delegate from a property's
+setter, which C# cannot write:</p>
+<pre><code>// SetterDelegate.Shapes.FromSetter() → Action&lt;int&gt;
+using System;
+
+public Action&lt;int&gt; FromSetter()
+{
+	// ILSpy could not decompile this member: System.ArgumentNullException: Value cannot be null. (Parameter 'source')
+}</code></pre>
+<p><strong>F# and C++/CLI members.</strong> The decompiled code writes an F# class's abstract member
+as <code>virtual</code> or <code>abstract</code>, and an F# struct's interface members without
+<code>override</code>, since F# marks none of its members as introducing a slot. An F# class's
+explicit interface implementation reads as C# writes it, <code>void IDisposable.Dispose()</code>,
+without <code>virtual</code> or <code>protected</code>. An F# method that overrides nothing carries
+no <code>abstract virtual</code>, <code>virtual sealed</code> or <code>sealed</code>:
+<code>FSharpList&lt;T&gt;</code> in <code>FSharp.Core.dll</code> has
+<code>public int CompareTo(FSharpList&lt;T&gt; obj)</code>. The <code>Dispose()</code> a C++/CLI
+destructor becomes is likewise written <code>public void Dispose()</code> where it overrides
+nothing. The constraints on the type parameters of a generic F# method that introduces its slot are
+left out.</p>
 <p><strong>Where a member was found.</strong> When the type asked about does not declare the
 member, the comment ends with a mark. <code>[inherited from X]</code> names the base class that
 declares it, or the base interface where the type asked about is an interface. <code>[extension method on X]</code> marks an extension method found from the type
@@ -2784,7 +2851,7 @@ name&gt;(&lt;parameter types&gt;) explicitly, which the full name reaches.</code
 <li>Code the decompiler cannot read, such as code that names an array type without dimensions,
 which no compiler writes but a tool that guards an assembly against decompiling can, fails with the
 decompiler's own error, passed on with its type and message: <code>Error:
-ArgumentOutOfRangeException: dimensions must be positive</code>.</li>
+ArgumentOutOfRangeException: dimensions must be positive (Parameter 'dimensions') ...</code>.</li>
 <li>A reference assembly, whose method bodies are placeholders, is refused before any name is
 looked up, for a whole type and for any member alike: <code>This assembly is a reference assembly,
 which holds a library's declarations without their code, so there is no code to decompile; ask the
@@ -2809,8 +2876,8 @@ regular expression, each listed under the member it belongs to.</p>
 <dd>.NET regular expression, applied to one line at a time and case-sensitive; start it with
 <code>(?i)</code> to ignore case. E.g. <code>File\.Delete\(</code>.</dd>
 <dt><code>type_name</code> <span class="badge badge-optional">optional</span> <code>string</code></dt>
-<dd>Fully qualified type name, to search that type and the types nested in it; see
-<a href="#conv-names">names</a>.</dd>
+<dd>Type name, to search that type and the types nested in it; its namespace may be left out where
+one type bears the name, see <a href="#conv-names">names</a>.</dd>
 <dt><code>namespace</code> <span class="badge badge-optional">optional</span> <code>string</code></dt>
 <dd>Exact namespace, to search the types in it with the types nested in them; its sub-namespaces
 are not included. Without <code>type_name</code> and <code>namespace</code>, the whole assembly is
@@ -2998,7 +3065,8 @@ they print alike, or a constant's two values.</p>
 <dt><code>assembly_b</code> <span class="badge badge-required">required</span> <code>string</code></dt>
 <dd>Path to the second assembly (must be under an allowed root). Answers call it B.</dd>
 <dt><code>type_name</code> <span class="badge badge-optional">optional</span> <code>string</code></dt>
-<dd>Fully qualified type name, to list what changed in that type. A name that fits a type of
+<dd>Type name, to list what changed in that type; the namespace may be left out where one type
+bears the name. A name that fits a type of
 either build exactly as written means that type, as every name the list of changed types prints
 does; only a name that fits neither is read by each build's own lookup, see
 <a href="#conv-names">names</a>. With <code>member_name</code>, it may also be an array type
@@ -3076,6 +3144,9 @@ or interface that keeps its name and only moves to another assembly.</li>
 whose declaration line reads otherwise.</li>
 <li><code>values</code>: a constant or an enum member whose value changed.</li>
 <li><code>bodies</code>: the body of a method or an accessor changed.</li>
+<li><code>il</code>, in place of <code>bodies</code>: every changed body differs in its IL alone and
+reads alike in C#, as in <code>~ BaseShift.BaseArgumentMover [metadata,il]</code>; see
+<a href="#compare-il">bodies that read alike in C#</a>.</li>
 </ul>
 <p>A type only one build defines is a <code>+</code> or <code>-</code> line. Where the other
 build's metadata says where it takes the type from, as after the type moved to a library, the
@@ -3084,14 +3155,16 @@ type B references, or <code>- &lt;type&gt;, which B forwards to &lt;assembly&gt;
 type that build does not name takes the clause of the type enclosing it. No change:
 <code>No changed types</code>.</p>
 <p><strong>One type.</strong> With <code>type_name</code>, one line per changed member, written as
-its declaration. A member whose body alone changed is its declaration; a property or event names
-the accessors whose bodies changed, which are what <code>member_name</code> takes next:</p>
+its declaration. A member whose body alone changed is its declaration, followed by
+<code>[il]</code> where the body reads alike in C#; a property or event names the accessors whose
+bodies changed, which are what <code>member_name</code> takes next, those that read alike in C#
+after <code>il:</code>, as in <code>[get_X; il: set_X]</code>:</p>
 <pre><code>3 member changes in BaseShift.Gauge:
 ~ public event EventHandler Changed [add_Changed]
 ~ public int Level { get; set; } [get_Level]
 ~ public int Limit { get; set; } [set_Limit]</code></pre>
 <p>A member whose declaration changed carries both declarations, A's and B's. It ends with
-<code>[body]</code> where its body changed as well, as in <code>~ public int Total(int a) →
+<code>[body]</code> where its body changed as well, or with <code>[il]</code>, as in <code>~ public int Total(int a) →
 internal int Total(int a) [body]</code>, and a property or event with its changed accessors in
 brackets, as in <code>~ public int Depth { get; } → public int Depth { get; set; }
 [set_Depth]</code>:</p>
@@ -3138,6 +3211,10 @@ that name the same member of an enum whose members were numbered anew are the sa
 with both declarations as <code>list_members</code> writes the heading:</p>
 <pre><code>No member changes in BaseShift.InterfaceArgumentMover
 Declaration: public class BaseShift.InterfaceArgumentMover : IOwner&lt;int&gt; → public class BaseShift.InterfaceArgumentMover : IOwner&lt;string&gt;</code></pre>
+<p>A class whose base types cannot be decoded in one build, as in a damaged file, reads as changed in
+its <code>metadata</code>, and the rest of the assembly is compared as usual. That build's side of
+the line then says so in place of the declaration: <code>Shop.Item, whose base types cannot be
+decoded</code>.</p>
 <p>A type only one build has lists all its members, and the header says so: <code>2 member
 changes in BaseShift.Arity.Command, which only A has:</code> for a class that B replaced by generic
 classes of its name. Where the other build's metadata says where it takes the type from, the
@@ -3174,6 +3251,29 @@ method, such as its lambdas, local functions, iterator and async state machines,
 its code Burst compiles, is compared as part of that method, with the numbers the compiler gives
 generated names by position set aside: a method added before others does not make them show as
 changed, and a change inside a lambda shows on the method that contains it.</p>
+<p id="compare-il"><strong>Bodies that read alike in C#.</strong> A rebuild by another compiler
+changes the IL of nearly every method without a change of the program. The type list and the
+member list therefore also decompile each changed body of the entries they show, and mark those
+that differ in IL alone with <code>il</code>. On a game's main assembly rebuilt by another
+compiler, 1,295 of the 1,945 types whose bodies alone changed read <code>il</code>. Two bodies the
+decompiler fails on do not count as alike, even where it fails on both in the same way.</p>
+<p>This reading stops at the call's time limit, 45 seconds from its start unless
+<code>--max-search-seconds</code> sets another, see <a href="#integrate">Integrating with Claude
+Code</a>. The entries left unread keep the mark of a change, and the list ends with a line that
+counts them and names the first:</p>
+<pre><code>Not checked: whether the changed bodies read alike in C# for 1 type from Shop.Picker on, which keep the mark of a change; the call's time ran out, and a call with a namespace or a smaller limit reads fewer</code></pre>
+<p>In a type's member list, the line counts members and ends <code>a call with a smaller limit
+reads fewer</code>.</p>
+<p id="compare-not-loaded">Where ILens could not load a library that a build's code uses, the
+decompiler writes that library's types as unknown and its enum values as numbers, so two bodies can
+read differently where the code does not. A type or member whose bodies differ in C# only for that
+reason keeps the mark of a change, and the list ends with a line that names the libraries each build
+lacks:</p>
+<pre><code>Not checked: whether 1 type marked bodies read alike in C#: ILens could not load a library their code uses, whose types the decompiler writes as unknown; in A Lantern, Version=1.0.0.0</code></pre>
+<p>For members, the line begins <code>Not checked: whether 1 member whose bodies changed read alike
+in C#:</code>. With <code>member_name</code>, the diff of the two bodies in C# begins with the
+warning:</p>
+<pre><code>// Not checked: A's C# where it uses Lantern, Version=1.0.0.0, which ILens could not load: the decompiler writes its types as unknown, so the two bodies can read differently where the code does not</code></pre>
 <p>In an F# assembly, F# generates the code of a function's lambdas, closures, sequence, task and
 object expressions and inner functions apart from it, in classes and methods of their own. That
 code is compared as part of the function in the same way, so a changed lambda shows as a change of
@@ -3205,9 +3305,15 @@ are compared all the same, so it shows as changed, <code>~ &lt;Module&gt; [membe
 added or removed. What the compiler and its runtime add to <code>&lt;Module&gt;</code>, such as its
 static constructor, and the types in the namespaces <code>&lt;CppImplementationDetails&gt;</code>
 and <code>&lt;CrtImplementationDetails&gt;</code> are left out unless
-<code>include_compiler_generated</code> is set. A function in an anonymous namespace has a name that
-holds a hash, such as <code>?A0x1f2e3d4c</code>, which can differ between two builds; where it
-differs, the function shows as removed and added.</p>
+<code>include_compiler_generated</code> is set.</p>
+<p>The C++/CLI compiler names an anonymous namespace with a code, <code>?A0x</code> and eight
+hexadecimal digits such as <code>?A0x1f2e3d4c</code>, that changes from build to build. The
+comparison pairs these namespaces between the builds by the functions and variables each holds, so
+their members match, and a method whose code differs only by such a code reads as unchanged. The
+members of a namespace that finds no partner show as removed or added. A diff writes a paired code
+as <code>?A0x#1</code>, <code>?A0x#2</code> and so on, the same in both builds, and
+<code>member_name</code> takes a function of such a namespace by the name either build gives
+it.</p>
 <p><strong>One member.</strong> With <code>member_name</code>, two bodies that differ come as a
 unified diff: the two paths, then a hunk for each run of changes under
 <code>@@ -start,count +start,count @@</code>, with <code>context</code> unchanged lines around it,
@@ -3399,7 +3505,7 @@ only with member_name.</code>, <code>context applies only with member_name.</cod
 <code>limit applies only without member_name.</code></li>
 <li><code>namespace</code> names a namespace neither assembly has: <code>Namespace not found in
 either assembly: ...</code></li>
-<li>The type is in neither assembly: <code>Type 'Ledger' not found in either assembly. Types named
+<li>The type is in neither assembly: <code>Type 'BaseShift.Ledger' not found in either assembly. Types named
 Ledger: BaseShift.Diffs.Ledger.</code>, which names the types the name may have meant, once where
 both builds have the same and otherwise for each build, <code>In B, types named ...</code>. Where a
 build references or forwards the type: <code>Type '...' is not defined in either assembly; it comes
@@ -3422,9 +3528,73 @@ assembly defines, such as <code>System.Object</code>, that neither build declare
 of the name; with a hint, from A whenever A has the type.</li>
 </ul>
 <h4>See also</h4>
-<p><code>find_harmony_dependencies</code> for the members a mod depends on, to check against a new
-build; <code>decompile</code> to read a changed type or member in full; <code>list_members</code>
+<p><code>digest_types</code> to tell whether named types of one build changed since a digest taken
+earlier, without the other build at hand; <code>find_harmony_dependencies</code> for the members a
+mod depends on, to check against a new build; <code>decompile</code> to read a changed type or member in full; <code>list_members</code>
 for a type's declarations in one build.</p>
+</div>
+
+<div class="tool">
+<h3 id="tool-digest_types"><code>digest_types</code> <span class="badge badge-readonly">read-only</span></h3>
+<p>Give a SHA-256 digest for each named type, to tell whether the type changed between two builds
+without reading it and without the other build at hand. A client that keeps notes on some types can
+store their digests, ask again after an update, and check only the notes whose type has another
+digest.</p>
+<h4>Parameters</h4>
+<dl class="params">
+<dt><code>assembly</code> <span class="badge badge-required">required</span> <code>string</code></dt>
+<dd>Path to the .NET assembly to inspect (must be under an allowed root).</dd>
+<dt><code>type_names</code> <span class="badge badge-required">required</span> <code>string[]</code></dt>
+<dd>The types to digest, each named as <code>type_name</code> is in the other tools; see
+<a href="#conv-names">names</a>.</dd>
+</dl>
+<h4>Returns</h4>
+<p>A header with the count of names and the digest's form, then one line per name, sorted: the
+type's full name and <code>sha256:</code> with 64 hexadecimal digits. Asked of the test assembly
+<code>BaseShift.dll</code>:</p>
+<pre><code>4 names, digest form 1:
+BaseShift.Diffs.Ledger sha256:d05f8049c64806bc686a67682a99c50ca4da27e297906d4157e32af3fd5b83c0
+BaseShift.Digests.Outer sha256:7c5dcaaf1ccc70079f7bf45b365b8567371fc543f7353457564a6fac43ef481d
+BaseShift.Digests.Outer.Inner sha256:a27a41d8d6e7c962d2f0e8625b6b30262f57c829c18befbf6d4fccad225f38e9
+BaseShift.Nowhere: Type not found: BaseShift.Nowhere.</code></pre>
+<p>A name that finds no type, or several, is answered on its line with the reason, and the other
+names are still answered: after an update, a missing type is itself what the caller wants to
+know. Two names that find the same type give one line. Every name is answered, so there is no
+<code>limit</code>.</p>
+<p><strong>What a digest covers.</strong> The digest is taken over what
+<a href="#tool-compare"><code>compare</code></a> judges: the type's metadata, and its members with
+their declarations, constant values and code. Two builds therefore give a type one digest exactly
+when <code>compare</code> reports it unchanged. In <code>BaseShift2.dll</code>, the test assembly's
+other build, <code>BaseShift.Digests.Outer</code> has the digest above and its nested class
+<code>Inner</code>, which changed, has another, since a nested type has a digest of its own.</p>
+<ul class="tight">
+<li>A type <code>compare</code> marks <code>il</code>, whose bodies differ in IL and read alike in
+C#, has another digest too.</li>
+<li>The code the compiler generates for a method counts as part of the method, and generated
+members are otherwise left out, as <code>compare</code> leaves them out by default. There is no
+<code>include_compiler_generated</code>.</li>
+<li>One exception: the compiler gives the anonymous namespaces of a C++/CLI library new codes in
+another build. <code>compare</code> pairs them between the builds, which a digest of one build
+cannot, so a type whose code names such a namespace can get another digest without a change.</li>
+</ul>
+<p><strong>The digest's form.</strong> The number in the header changes when what is digested
+changes, as a new version of ILens can bring. Digests of different forms do not compare, so store
+the form with the digests and take them again when it differs.</p>
+<p>Where the code of a method breaks off inside an instruction, see <a href="#conv-broken-code">code
+that breaks off</a>, its digest covers the code up to the break, and the answer ends with a line
+that names such methods: <code>Not read: the code of 2 methods past where it breaks off inside an
+instruction: BrokenBody.Shapes.Cut(), BrokenBody.Shapes.CutAddress()</code>.</p>
+<h4>Errors</h4>
+<ul class="tight">
+<li><code>type_names</code> is empty: <code>type_names names no type.</code></li>
+<li>The assembly is a <a href="#conv-reference-assemblies">reference assembly</a>: <code>This
+assembly is a reference assembly, which holds a library's declarations without their code, so there
+is no code to digest; ask the build the library runs as. find_methods and list_members read
+declarations alone and answer here.</code></li>
+</ul>
+<h4>See also</h4>
+<p><code>compare</code> for what changed in a type whose digest differs, with both builds at hand;
+<code>find_types</code> for the names to pass.</p>
 </div>
 
 <h2 id="troubleshooting">Troubleshooting</h2>
@@ -3468,15 +3638,16 @@ links or junctions: ...</code>.</p>
 empty-text error described under <a href="#conv-strict">Strict arguments</a>. Check the spelling
 and that the build actually produced the assembly.</p>
 
-<h4><code>&lt;path&gt; is not a .NET assembly: it holds no .NET metadata, as a native library does.</code>, <code>&lt;path&gt; is not a .NET assembly ILens can read: Unknown file format.</code> or <code>&lt;path&gt; is not a .NET assembly: it holds metadata alone, as a program database does.</code></h4>
+<h4><code>&lt;path&gt; is not a .NET assembly: it holds no .NET metadata, as a native library does.</code>, <code>&lt;path&gt; is not a .NET assembly ILens can read: Unknown file format.</code>, <code>&lt;path&gt; is not a .NET assembly: it holds metadata alone, as a program database does.</code>, <code>&lt;path&gt; is not a .NET assembly: it is a single-file application, ...</code> or <code>&lt;path&gt; is not a .NET assembly: it is a ZIP archive, ...</code></h4>
 <p>The file is not a .NET assembly: the first message comes for a native DLL or executable, the
-second for a file that is no Windows executable at all, with the reason of the library that reads
-it after the colon, and the third for a file that holds .NET metadata but no assembly, such as a
-program database (<code>.pdb</code>). ILens reads compiled .NET assemblies only. A single-file
-application, which bundles its assemblies into its program file, and a NuGet package
-(<code>.nupkg</code>) end in <code>InvalidOperationException: Failed to load type system from
-&lt;path&gt;.</code> instead, since ILens reads the assembly files themselves, not a file that
-bundles them.</p>
+second for a file that is no Windows executable at all, one that holds only zero bytes included,
+with the reason of the library that reads it after the colon, and the third for a file that holds
+.NET metadata but no assembly, such as a program database (<code>.pdb</code>). ILens reads compiled
+.NET assemblies only, not a file that bundles them, and the last two messages say what to do
+instead: <code>&lt;path&gt; is not a .NET assembly: it is a single-file application, which bundles
+its assemblies into the program file; inspect them where it was built, or extract them
+first.</code>, and for any ZIP archive <code>&lt;path&gt; is not a .NET assembly: it is a ZIP
+archive, such as a NuGet package; unpack it and inspect the assemblies it holds.</code></p>
 
 <h4><code>Assembly is N MB, which exceeds the M MB total memory budget on its own: ... Raise the budget with --max-total-size &lt;MB&gt;.</code></h4>
 <p>ILens holds an assembly's whole image in memory while it is open, so a file larger than the
@@ -3512,8 +3683,8 @@ value with exactly one reading is taken without an error, see
 <h4><code>This assembly is a reference assembly, which holds a library's declarations without their code, so ...</code></h4>
 <p>A question that reads code was asked of a reference assembly, whose method bodies are
 placeholders. Ask the build the library runs as, or for <code>find_harmony_dependencies</code> the
-build the mod runs as; the messages of <code>analyze</code>, <code>decompile</code> and
-<code>search_code</code> also name the questions that read declarations alone and answer on this
+build the mod runs as; the messages of <code>analyze</code>, <code>decompile</code>,
+<code>search_code</code> and <code>digest_types</code> also name the questions that read declarations alone and answer on this
 assembly. See
 <a href="#conv-reference-assemblies">Reference assemblies</a>.</p>
 <p>On a reference assembly, the messages <code>Type not found: ...</code>, <code>Namespace not
@@ -3555,7 +3726,9 @@ message names them, since you may have meant one, as in the test assembly
 
 <h4><code>Type name '...' matches N types: ... Name one as listed.</code></h4>
 <p>A name written without arity matches several generic types and no type without type
-parameters, such as <code>System.Func</code>. Where the types are of more than one kind, defined,
+parameters, such as <code>System.Func</code>, or a name written without its namespace matches types
+in several namespaces, such as <code>Badge</code> in <code>CallShapes.dll</code>, see
+<a href="#conv-names">names</a>. Where the types are of more than one kind, defined,
 referenced or forwarded, they are listed in a group for each kind, as in
 <code>ExternalUser.dll</code>:</p>
 <pre><code>Error: ArgumentException: Type name 'ExternalLib.Namesakes.Crate' matches 2 types: this assembly defines ExternalLib.Namesakes.Crate&lt;,&gt;; it references ExternalLib.Namesakes.Crate&lt;&gt; from ExternalLib, Version=1.0.0.0. Name one as listed.</code></pre>
@@ -3572,6 +3745,14 @@ one of the named questions for the extension methods that apply to such an array
 <p>The element of an array type was written without its type arguments, as in
 <code>System.Collections.Generic.List[]</code>. Write it as C# does, such as
 <code>List&lt;int&gt;[]</code>.</p>
+
+<h4><code>The base types of ... cannot be decoded.</code></h4>
+<p>The metadata that names the base types of a class cannot be read, as an obfuscator or a damaged
+file can leave it, and the question needs them. <code>list_members</code> gives the error on that
+class, and with <code>include_inherited</code> on a class derived from it;
+<code>decompile</code>, <code>analyze</code> and <code>compare</code> give it with
+<code>member_name</code> on either. <code>find_methods</code> with <code>type_name</code> still
+lists the methods such a class declares.</p>
 
 <h4><code>Namespace not found: ...</code></h4>
 <p>No type of the assembly lies in that namespace or below it. Namespaces are matched exactly and
@@ -3878,7 +4059,7 @@ instructions.</p>
 
 <h2 id="colophon">Version, source, license</h2>
 
-<p>This guide documents <strong>ILens 15</strong>. Source and issue tracker:
+<p>This guide documents <strong>ILens 16</strong>. Source and issue tracker:
 <a href="https://github.com/tadis174/ILens">github.com/tadis174/ILens</a>.</p>
 
 <p>ILens is released under the MIT License; the full text ships as <code>LICENSE</code> beside

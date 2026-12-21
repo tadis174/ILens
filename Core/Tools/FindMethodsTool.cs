@@ -32,7 +32,7 @@ public static class FindMethodsTool
         if (!string.IsNullOrEmpty(type_name) && !string.IsNullOrEmpty(type_name_contains))
             throw new ArgumentException(
                 $"{nameof(type_name)} and {nameof(type_name_contains)} are mutually exclusive — " +
-                $"{nameof(type_name)} is an exact fully qualified name, {nameof(type_name_contains)} is a " +
+                $"{nameof(type_name)} is the exact name of one type, {nameof(type_name_contains)} is a " +
                 "substring of the short name. Pass whichever one you mean.");
 
         using var lease = registry.GetOrLoad(assembly);

@@ -32,4 +32,8 @@
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\MovedLib\MovedLib.csproj" />
+  </ItemGroup>
+
 </Project>

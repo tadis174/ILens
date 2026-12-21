@@ -307,6 +307,9 @@ public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, ICl
         $"// {Extensions}.Tally<T>(IReadOnlyCollection<T>) → int [extension method on System.Collections.Generic.IReadOnlyCollection<T>]")]
     [InlineData("CallShapes.Arrays.Reel[]", "Gauge",
         $"// {Extensions}.Gauge(IReadOnlyCollection<Spool>) → int [extension method on System.Collections.Generic.IReadOnlyCollection<Spool>]")]
+    // The element's namespace may be left out where one type bears its name.
+    [InlineData("Reel[]", "Gauge",
+        $"// {Extensions}.Gauge(IReadOnlyCollection<Spool>) → int [extension method on System.Collections.Generic.IReadOnlyCollection<Spool>]")]
     [InlineData("byte[]", "Breadth", $"// {Extensions}.Breadth(Array) → int [extension method on System.Array]")]
     [InlineData("byte[]", "Caption", $"// {Extensions}.Caption(object) → string [extension method on System.Object]")]
     [InlineData("int[]", "Reverse", $"// {Extensions}.Reverse(int[]) → int[] [extension method on System.Int32[]]")]

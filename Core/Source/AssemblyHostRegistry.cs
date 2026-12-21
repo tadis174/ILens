@@ -78,7 +78,10 @@ public sealed class AssemblyHostRegistry
         CodeTexts = new CodeTextStore(_maxTotalBytes / SearchShare);
     }
 
-    /// <summary>The time a search_code call may spend decompiling before it answers how far it came.</summary>
+    /// <summary>
+    /// The time a call may spend decompiling before it answers how far it came: a search_code
+    /// call, and compare's type list, which reads the changed bodies of the types it shows in C#.
+    /// </summary>
     public TimeSpan SearchTimeLimit { get; }
 
     /// <summary>The decompiled text search_code keeps, which outlives the hosts it was read from.</summary>
@@ -133,6 +136,9 @@ public sealed class AssemblyHostRegistry
                 // The file or a reference changed since the host read it. A host no call holds is
                 // closed here, under the lock, unlike in EnforceBudget: the new host is built under
                 // it anyway, which takes far longer, and closing first frees the old images for it.
+                // Building it outside the lock would need one load per path at a time and the
+                // removal of a half entry after a failed load: new machinery for about a tenth of
+                // a second, which only concurrent calls can test.
                 // The new host watches the references whose files are gone.
                 gone = host.ReferenceStamps.Gone();
                 _lru.Remove(node);

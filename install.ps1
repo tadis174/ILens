@@ -3,6 +3,7 @@
 # ILens installer.
 # Run: irm https://raw.githubusercontent.com/tadis174/ILens/main/install.ps1 | iex
 # Project: https://github.com/tadis174/ILens
+# It always installs the latest release and takes no version.
 
 $ErrorActionPreference = 'Stop'
 
@@ -114,7 +115,8 @@ See the user guide's installation troubleshooting: $troubleshootingUrl
         }
         # 4551 and 4556-4559: an App Control policy blocked the file. On a PC no organization
         # manages, that is most likely Smart App Control, which takes no exception for a
-        # single program.
+        # single program. The message does not advise turning Smart App Control off, which
+        # lowers the protection for every program and is the user's decision.
         if ($code -in 4551, 4556, 4557, 4558, 4559) {
             throw @"
 Windows refused to start the new ILens.exe:
@@ -169,11 +171,11 @@ If it does not help, please report the output:
 }
 
 # 5. Stop any running ILens processes, now that the new version has started, so that the
-#    AI clients start the new one and the earlier one can be removed: Windows lets the
-#    folder of a running program be renamed, but refuses to delete its file while any
-#    instance is loaded. The typical holders are MCP server processes spawned by AI
-#    clients (Claude Code sessions, Claude Desktop) that registered ILens. A process that
-#    cannot be stopped shows up in step 6, where the earlier version cannot be removed.
+#    AI clients start the new one and the earlier one can be replaced: Windows refuses to
+#    rename the folder of a running program and to delete its file while any instance is
+#    loaded. The typical holders are MCP server processes spawned by AI clients (Claude
+#    Code sessions, Claude Desktop) that registered ILens. A process that cannot be
+#    stopped shows up in step 6, where the install cannot be moved aside.
 if (Test-Path $installDir) {
     $running = @(Get-Process ILens -ErrorAction SilentlyContinue)
     if ($running.Count -gt 0) {
@@ -189,8 +191,19 @@ if (Test-Path $installDir) {
 $movedAside = $false
 if (Test-Path $installDir) {
     Write-Step "Replacing the install at $installDir"
+    # Right after step 5's stop, Windows can still refuse the rename for a moment, as it
+    # refuses the removal below, so it is retried for up to 10 s.
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        Rename-Item -LiteralPath $installDir -NewName (Split-Path $previousDir -Leaf)
+        while ($true) {
+            try {
+                Rename-Item -LiteralPath $installDir -NewName (Split-Path $previousDir -Leaf)
+                break
+            } catch {
+                if ($watch.ElapsedMilliseconds -ge 10000) { throw }
+                Start-Sleep -Milliseconds 50
+            }
+        }
         $movedAside = $true
     } catch {
         Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -228,11 +241,24 @@ one in $stagingDir. Rename either folder to $(Split-Path $installDir -Leaf) to u
 See the user guide's installation troubleshooting: $troubleshootingUrl
 "@
 }
+# Windows releases a stopped program's file a moment after its process has ended, for up
+# to 147 ms in measurements, and until then refuses to delete it as access denied. A rename
+# aside that succeeded does not show that the file is released: in measurements the rename
+# mostly succeeded at once while the removal still failed for 60 to 90 ms. So the removal
+# is retried for up to 10 s before it counts as failed.
 if ($movedAside) {
-    try {
-        Remove-Item -LiteralPath $previousDir -Recurse -Force
-    } catch {
-        Write-Warning "Could not remove the earlier version at ${previousDir}: $($_.Exception.Message) Delete it once nothing uses it."
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while (Test-Path -LiteralPath $previousDir) {
+        try {
+            Remove-Item -LiteralPath $previousDir -Recurse -Force
+            break
+        } catch {
+            if ($watch.ElapsedMilliseconds -ge 10000) {
+                Write-Warning "Could not remove the earlier version at ${previousDir}: $($_.Exception.Message) Delete it once nothing uses it."
+                break
+            }
+            Start-Sleep -Milliseconds 50
+        }
     }
 }
 

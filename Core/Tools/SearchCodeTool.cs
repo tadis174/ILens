@@ -32,6 +32,11 @@ public static class SearchCodeTool
     public static string SearchCode(
         AssemblyHostRegistry registry,
         [Description(ParameterDescriptions.Assembly)] string assembly,
+        // The name stays regex, with no alias such as pattern and no line about it in the server
+        // instructions. A call that guesses pattern is refused at once with the valid names, while
+        // a rename would change the name every other call uses, an alias would add a special case
+        // to the strict check of argument names, and a line in the instructions would cost every
+        // session.
         [Description(".NET regular expression, applied to one line at a time and case-sensitive; start it with (?i) " +
             @"to ignore case. E.g. 'File\.Delete\('.")] string regex,
         [Description(ParameterDescriptions.TypeName)] string type_name = null,

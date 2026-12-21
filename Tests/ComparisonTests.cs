@@ -89,7 +89,8 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
         // BaseShift2.dll is BaseShift.dll's source compiled with SHIFTED, which gives each
         // Mover another base class or interface: a same-named one of another arity, or the
         // same one with another type argument. A class's constructor calls its base
-        // constructor, so a new base class changes that body as well. Gauge differs only in
+        // constructor, so a new base class changes that body as well, in its IL alone, since the C#
+        // leaves a call to a base class's parameterless constructor out. Gauge differs only in
         // accessor bodies, which ILSpy does not list among the type's methods. The namespace
         // leaves out the types in BaseShift.Generated, whose changes the tests below cover.
         string text = await CallToolText("compare", new()
@@ -103,8 +104,8 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
             new[]
             {
                 "5 changed types:",
-                "~ BaseShift.BaseArgumentMover [metadata,bodies]",
-                "~ BaseShift.BaseArityMover [metadata,bodies]",
+                "~ BaseShift.BaseArgumentMover [metadata,il]",
+                "~ BaseShift.BaseArityMover [metadata,il]",
                 "~ BaseShift.Gauge [bodies]",
                 "~ BaseShift.InterfaceArgumentMover [metadata]",
                 "~ BaseShift.InterfaceArityMover [metadata]",
@@ -117,7 +118,8 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
     {
         // BaseShift.Foreign's base classes and interfaces are the framework's, which ILens's own
         // type system does not load, so only their metadata says which is a base class and which
-        // an interface. Mover's new base class changes its constructor's base call as well.
+        // an interface. Mover's new base class changes its constructor's base call as well, in its
+        // IL alone, which the C# leaves out.
         string text = await CallToolText("compare", new()
         {
             ["assembly_a"] = BaseShiftPath("BaseShift.dll"),
@@ -129,7 +131,7 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
             new[]
             {
                 "2 changed types:",
-                "~ BaseShift.Foreign.Mover [metadata,bodies]",
+                "~ BaseShift.Foreign.Mover [metadata,il]",
                 "~ BaseShift.Foreign.Switcher [metadata]",
             },
             text.Split('\n'));
@@ -151,25 +153,25 @@ public sealed class ComparisonTests : IClassFixture<ILensServerFixture>
     [InlineData("BaseShift.BaseArgumentMover", new[]
     {
         "1 member change in BaseShift.BaseArgumentMover:",
-        "~ public BaseArgumentMover()",
+        "~ public BaseArgumentMover() [il]",
         "Declaration: public class BaseShift.BaseArgumentMover : Owner<int> → public class BaseShift.BaseArgumentMover : Owner<string>",
     })]
     [InlineData("BaseShift.Rebased.Mover", new[]
     {
         "1 member change in BaseShift.Rebased.Mover:",
-        "~ public Mover()",
+        "~ public Mover() [il]",
         "Declaration: public class BaseShift.Rebased.Mover : BaseShift.Rebased.Alpha.Origin → public class BaseShift.Rebased.Mover : BaseShift.Rebased.Beta.Origin",
     })]
     [InlineData("BaseShift.Rebased.Sealer", new[]
     {
         "1 member change in BaseShift.Rebased.Sealer:",
-        "~ public Sealer()",
+        "~ public Sealer() [il]",
         "Declaration: public class BaseShift.Rebased.Sealer : BaseShift.Rebased.Alpha.Origin → public sealed class BaseShift.Rebased.Sealer : BaseShift.Rebased.Beta.Origin",
     })]
     [InlineData("BaseShift.Foreign.Mover", new[]
     {
         "1 member change in BaseShift.Foreign.Mover:",
-        "~ public Mover()",
+        "~ public Mover() [il]",
         "Declaration: public class BaseShift.Foreign.Mover : EventArgs → public class BaseShift.Foreign.Mover : CancelEventArgs",
     })]
     [InlineData("BaseShift.Foreign.Switcher", new[]

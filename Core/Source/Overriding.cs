@@ -45,16 +45,22 @@ namespace ILens;
 /// decide. A member of an interface overrides nothing, since an interface has no base class; the
 /// C# compiler writes an interface's explicit implementation of a base interface's member without
 /// the flag as well.</para>
+/// <para>The C++/CLI compiler writes the Dispose() it makes of a destructor sealed and without the
+/// flag, also where no base class has a Dispose(), so by its flags it reads as a sealed override;
+/// the desktop runtime 10.0.15's System.Printing and DirectWriteForwarder hold 23 such classes. An
+/// assembly the C++/CLI compiler wrote, which holds a top-level type in one of the namespaces its
+/// runtime and its compiler keep their helper types in, &lt;CrtImplementationDetails&gt; and
+/// &lt;CppImplementationDetails&gt;, is read as an F# assembly is. Its mixed-mode image does not
+/// tell it: an image compiled ahead of time lacks the IL-only flag as well, as every library of
+/// the .NET 10 runtime does.</para>
 /// <para>Elsewhere the flags decide. The decompiler can read a base class from another version of
 /// its library than the assembly was built against, which an allowed folder can hold, or take a
 /// class of its name from another library, and a C# override whose base member is missing there
-/// would read as a new slot. Outside F# and interfaces, a build comparison on 2026-12-11 over
-/// .NET 10.0.15's System.Private.CoreLib and Microsoft.VisualBasic.Core, ICSharpCode.Decompiler
-/// and the desktop runtime's System.Printing and DirectWriteForwarder found the flags at odds with
-/// the runtime's rule in one shape alone: the Dispose() the C++/CLI compiler makes of a
-/// destructor, sealed and without the flag where no base class has a Dispose(), which reads as a
-/// sealed override. A compiler found to write other such members would argue for reading its
-/// assemblies' base classes as well.</para>
+/// would read as a new slot. Outside F#, C++/CLI and interfaces, a build comparison on 2026-12-11
+/// over .NET 10.0.15's System.Private.CoreLib and Microsoft.VisualBasic.Core and
+/// ICSharpCode.Decompiler found no member whose flags are at odds with the runtime's rule. A
+/// compiler found to write such members would argue for reading its assemblies' base classes as
+/// well.</para>
 /// <para>Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>IsOverride</c> and
 /// <c>IsSealed</c> of a method read its flags alone, and <c>IsVirtual</c> of an instance
 /// method holds only with the new-slot flag; <c>InheritanceHelper.GetBaseMembers</c> looks at a
@@ -73,8 +79,8 @@ public static class Overriding
     // when the host is closed.
     private static readonly ConditionalWeakTable<IModule, Counterparts> Registered = new();
 
-    // Whether the F# compiler wrote a module's assembly, read once for each module.
-    private static readonly ConditionalWeakTable<MetadataModule, StrongBox<bool>> FSharpWritten = new();
+    // Whether the F# or the C++/CLI compiler wrote a module's assembly, read once for each module.
+    private static readonly ConditionalWeakTable<MetadataModule, StrongBox<bool>> FSharpOrCppCliWritten = new();
 
     /// <summary>
     /// Lets <see cref="Of"/> read the base classes of a member of <paramref name="module"/>
@@ -99,13 +105,16 @@ public static class Overriding
     /// <summary>
     /// True for a member C# writes as <c>virtual</c>: one that introduces its slot, which a class
     /// below can override. Beside ILSpy's <c>IsVirtual</c>, a member without the new-slot flag
-    /// that overrides nothing, unless it is abstract, sealed, an explicit implementation or a
-    /// struct's member, which C# writes without the word.
+    /// that overrides nothing, unless it is abstract, sealed or a struct's member, which C# writes
+    /// without the word. An explicit implementation of an interface's member is never one: C#
+    /// writes it without a modifier, and the F# compiler writes it virtual and not sealed, which
+    /// ILSpy's <c>IsVirtual</c> reads as virtual.
     /// </summary>
     public static bool IsNewVirtual(IMember member) =>
-        !Of(member)
+        !member.IsExplicitInterfaceImplementation
+        && !Of(member)
         && (member.IsVirtual
-            || (member.IsOverride && !member.IsAbstract && !member.IsSealed && !member.IsExplicitInterfaceImplementation
+            || (member.IsOverride && !member.IsAbstract && !member.IsSealed
                 && member.DeclaringTypeDefinition?.Kind != TypeKind.Struct));
 
     /// <summary>
@@ -190,23 +199,30 @@ public static class Overriding
     /// <summary>
     /// True for <paramref name="definition"/>, a member without the new-slot flag, that overrides
     /// nothing where ILens reads the runtime's rule (see the remarks): a member of an interface,
-    /// and a member of an assembly the F# compiler wrote where no base class has a member it can
-    /// override, read in a type system that holds every base class.
+    /// and a member of an assembly the F# or the C++/CLI compiler wrote where no base class has a
+    /// member it can override, read in a type system that holds every base class.
     /// </summary>
     private static bool OverridesNothing(IMember definition) =>
         definition.DeclaringTypeDefinition is { Kind: TypeKind.Interface }
-        || (definition.ParentModule is MetadataModule module && WrittenByFSharp(module)
+        || (definition.ParentModule is MetadataModule module && WrittenByFSharpOrCppCli(module)
             && (Registered.TryGetValue(module, out var counterparts)
                 ? counterparts.OverridesNothing(definition)
                 : ReadsNoBaseMember(definition) ?? false));
 
     /// <summary>
     /// True for a module of an assembly the F# compiler wrote, which carries
-    /// FSharpInterfaceDataVersionAttribute.
+    /// FSharpInterfaceDataVersionAttribute, or the C++/CLI compiler, which holds a top-level
+    /// namespace &lt;CrtImplementationDetails&gt; or &lt;CppImplementationDetails&gt;.
     /// </summary>
-    private static bool WrittenByFSharp(MetadataModule module) =>
-        FSharpWritten.GetValue(module, static read => new(AssemblyHost.CarriesAssemblyAttribute(
-            read.MetadataFile.Metadata, "Microsoft.FSharp.Core.FSharpInterfaceDataVersionAttribute"))).Value;
+    private static bool WrittenByFSharpOrCppCli(MetadataModule module) =>
+        FSharpOrCppCliWritten.GetValue(module, static read =>
+        {
+            var metadata = read.MetadataFile.Metadata;
+            return new(AssemblyHost.CarriesAssemblyAttribute(metadata, "Microsoft.FSharp.Core.FSharpInterfaceDataVersionAttribute")
+                || metadata.GetNamespaceDefinitionRoot().NamespaceDefinitions.Any(handle =>
+                    metadata.StringComparer.Equals(metadata.GetNamespaceDefinition(handle).Name, "<CrtImplementationDetails>")
+                    || metadata.StringComparer.Equals(metadata.GetNamespaceDefinition(handle).Name, "<CppImplementationDetails>")));
+        }).Value;
 
     /// <summary>
     /// True where the type system of <paramref name="definition"/> holds every base class of its

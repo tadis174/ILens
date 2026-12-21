@@ -19,8 +19,10 @@ namespace Tests;
 /// public, which creates a Native.Gadget; and what the compiler and its runtime add: the static
 /// constructor, which calls the runtime's &lt;CrtImplementationDetails&gt;.LanguageSupport.Initialize
 /// and the initializer ?A0x1f2e3d4c.??__E?A0x1f2e3d4c@Limit@Native@@YMXXZ, which stores 100 into
-/// Native.Limit. The public class Native.Gadget has a constructor and Run(), which calls Compute
-/// with 1. The classes &lt;CrtImplementationDetails&gt;.ModuleLoadException and
+/// Native.Limit. The public class Native.Gadget implements IDisposable and has a constructor,
+/// Run(), which calls Compute with 1, and the Dispose() C++/CLI makes of a destructor: public,
+/// virtual and sealed, without the new-slot flag, though System.Object declares no Dispose().
+/// The classes &lt;CrtImplementationDetails&gt;.ModuleLoadException and
 /// &lt;CppImplementationDetails&gt;.$ArrayType$$$BY03K stand in the namespaces C++/CLI keeps the
 /// helper types of its runtime and its compiler in. Two builds whose <c>addend</c> differs differ
 /// in Compute's body alone. The signatures are written in their encoded form.
@@ -38,10 +40,12 @@ internal static class GlobalFunctionAssembly
             AssemblyHashAlgorithm.None);
 
         var core = typeof(object).Assembly.GetName();
-        var objectType = metadata.AddTypeReference(
-            metadata.AddAssemblyReference(metadata.GetOrAddString(core.Name!), core.Version!, default,
-                metadata.GetOrAddBlob(core.GetPublicKeyToken()!), default, default),
+        var coreReference = metadata.AddAssemblyReference(metadata.GetOrAddString(core.Name!), core.Version!, default,
+            metadata.GetOrAddBlob(core.GetPublicKeyToken()!), default, default);
+        var objectType = metadata.AddTypeReference(coreReference,
             metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+        var disposable = metadata.AddTypeReference(coreReference,
+            metadata.GetOrAddString("System"), metadata.GetOrAddString("IDisposable"));
         // 0x20 an instance method, no parameters, returning void (0x01).
         var objectConstructor = metadata.AddMemberReference(objectType, metadata.GetOrAddString(".ctor"),
             metadata.GetOrAddBlob(new byte[] { 0x20, 0x00, 0x01 }));
@@ -117,16 +121,19 @@ internal static class GlobalFunctionAssembly
             il.LoadConstantI4(1);
             il.Call(compute);
         });
+        Method("Dispose", MethodAttributes.Public | MethodAttributes.Final | MethodAttributes.Virtual
+            | MethodAttributes.HideBySig, [0x20, 0x00, 0x01], none, _ => { });
 
         // The global type, which every module's type table starts with, holds both fields and the
-        // first six methods; the class holds the last two; the helper types hold nothing.
+        // first six methods; the class holds the last three; the helper types hold nothing.
         var noFields = MetadataTokens.FieldDefinitionHandle(3);
-        var noMethods = MetadataTokens.MethodDefinitionHandle(9);
+        var noMethods = MetadataTokens.MethodDefinitionHandle(10);
         metadata.AddTypeDefinition(default, default, metadata.GetOrAddString("<Module>"), default,
             MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
-        metadata.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Class,
+        var gadget = metadata.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Class,
             metadata.GetOrAddString("Native"), metadata.GetOrAddString("Gadget"), objectType,
             noFields, gadgetConstructor);
+        metadata.AddInterfaceImplementation(gadget, disposable);
         metadata.AddTypeDefinition(TypeAttributes.NotPublic | TypeAttributes.Class,
             metadata.GetOrAddString("<CrtImplementationDetails>"), metadata.GetOrAddString("ModuleLoadException"),
             objectType, noFields, noMethods);

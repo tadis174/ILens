@@ -249,6 +249,10 @@ public static class AnalyzeTool
                     ? $" '{AnalysisKind.OverriddenBy.ToSchemaName()}' lists its overrides."
                     : ""));
 
+        // The other kinds, such as overridden_by and instantiated_by, get no such check of the
+        // symbol beyond its category: their answer can rightly be empty, and a check that
+        // misjudged a symbol would refuse a valid question.
+
         if (symbol is IField field && AccessKindOf(kind) is { } accessKind)
         {
             if (field.IsConst)
@@ -300,7 +304,8 @@ public static class AnalyzeTool
         // main module, since ILSpyX ships no analyzer for the question.
         else if (kind == AnalysisKind.ImplementedBy && category == SymbolCategory.Type)
         {
-            results = host.FindImplementingTypes(type);
+            (results, var passedOver) = host.FindImplementingTypes(type);
+            notChecked = UnreadBase.PassedOverLine(passedOver);
         }
         // Both interface questions are answered from the decompiler's type system, which knows
         // the interfaces and the base classes of other assemblies. A type it could not read may
@@ -312,11 +317,23 @@ public static class AnalyzeTool
                 ? host.FindImplementedInterfaceMembers((IMember)symbol)
                 : host.FindImplementations((IMember)symbol);
             results = bindings.Select(found => (ISymbol)found.Member).ToList();
-            if (unread.Count > 0)
+            // A class of the assembly whose base types cannot all be read was passed over whole,
+            // where a class of another library was read up to the class that was not.
+            var passedOver = unread.Where(u => u.Libraries.Contains(UnreadLibrary.Undecodable)).ToList();
+            var notRead = unread.Except(passedOver).ToList();
+            if (notRead.Count > 0)
                 notChecked =
-                    $"Not checked: what {string.Join(", ", unread.Select(u => u.TypeName))} and " +
-                    $"{(unread.Count == 1 ? "its" : "their")} base types declare; " +
-                    UnreadLibrary.Reason(unread.Select(u => (u.TypeName, u.Libraries)));
+                    $"Not checked: what {string.Join(", ", notRead.Select(u => u.TypeName))} and " +
+                    $"{(notRead.Count == 1 ? "its" : "their")} base types declare; " +
+                    UnreadLibrary.Reason(notRead.Select(u => (u.TypeName, u.Libraries)));
+            if (UnreadBase.PassedOverLine(passedOver) is { } passedOverLine)
+                notChecked = notChecked is null ? passedOverLine : notChecked + "\n" + passedOverLine;
+        }
+        // Who overrides a member: AssemblyHost.FindOverrides walks the main module.
+        else if (kind == AnalysisKind.OverriddenBy && symbol is IMember overridden)
+        {
+            (results, var passedOver) = host.FindOverrides(overridden);
+            notChecked = UnreadBase.PassedOverLine(passedOver);
         }
         else
         {
@@ -674,8 +691,6 @@ public static class AnalyzeTool
             results = host.FindUsedSymbols((IMethod)symbol);
         else if (kind == AnalysisKind.UsedBy && symbol is IMethod asked)
             results = host.FindMethodUsers(asked);
-        else if (kind == AnalysisKind.OverriddenBy && symbol is IMember member)
-            results = host.FindOverrides(member);
         else if (type is not null && kind == AnalysisKind.ExtensionMethods)
             results = host.FindExtensionMethods(type);
         else

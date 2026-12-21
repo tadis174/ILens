@@ -15,7 +15,7 @@ public static class CompareTool
         "A line starts with + for what only B has, - for what only A has, and ~ for what both have but " +
         "changed; a changed type names what changed. Members are matched by name, parameter types and " +
         "return type, so a changed signature is a removal and an addition. Bodies are compared as IL with " +
-        "tokens resolved to names, so a method a rebuild leaves unchanged does not show as changed.")]
+        "tokens resolved to names; il marks those that differ only there and read alike in C#.")]
     public static string Compare(
         AssemblyHostRegistry registry,
         [Description(ParameterDescriptions.AssemblyA)] string assembly_a,
@@ -59,9 +59,12 @@ public static class CompareTool
         if (byMember && limit != ListOutput.DefaultLimit)
             throw new ArgumentException($"{nameof(limit)} applies only without {nameof(member_name)}.");
 
+        // The time a call may spend decompiling counts from here, as it does for search_code.
+        var deadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(registry.SearchTimeLimit.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
         using var leaseA = registry.GetOrLoad(assembly_a);
         using var leaseB = registry.GetOrLoad(assembly_b);
-        var comparer = new AssemblyComparer(leaseA.Host, leaseB.Host, include_compiler_generated);
+        var comparer = new AssemblyComparer(leaseA.Host, leaseB.Host, include_compiler_generated) { Deadline = deadline };
 
         var answer = byMember ? CompareBodies(leaseA.Host, leaseB.Host, comparer, type_name, member_name, hint, format, context)
             : byType ? CompareMembers(comparer, type_name, limit)
@@ -70,6 +73,12 @@ public static class CompareTool
         return comparer.NotComparedBrokenBodies() is { } line ? answer.TrimEnd('\n') + "\n" + line : answer;
     }
 
+    /// <summary>
+    /// The type list. Each type it shows whose bodies changed in their IL is read in C# as well
+    /// (<see cref="AssemblyComparer.JudgeCSharp"/>), until the time a call may spend decompiling
+    /// ends (<see cref="AssemblyComparer.Deadline"/>); the types left unread keep <c>bodies</c>,
+    /// and the line the list ends with names the first of them, since the list is sorted.
+    /// </summary>
     private static string CompareTypes(AssemblyHost hostA, AssemblyHost hostB, AssemblyComparer comparer,
         string @namespace, int limit)
     {
@@ -79,12 +88,65 @@ public static class CompareTool
             && !hostA.Resolver.HasNamespace(@namespace) && !hostB.Resolver.HasNamespace(@namespace))
             throw new ArgumentException($"Namespace not found in either assembly: {@namespace}.{comparer.NotFoundLeftOut}");
 
-        var lines = comparer
+        var changes = comparer
             .EnumerateChangedTypes(@namespace)
             .OrderBy(change => change.TypeName, StringComparer.Ordinal)
-            .Select(FormatTypeChange)
             .ToList();
-        return ListOutput.Format(lines, limit, new Noun("changed type", "changed types"), notShown: NotCompared(comparer));
+        var shown = Math.Min(limit, changes.Count);
+        string unread = null;
+        for (var i = 0; i < shown && unread is null; i++)
+        {
+            changes[i] = comparer.JudgeCSharp(changes[i]);
+            if (changes[i].Reading is { Complete: false })
+                unread = Unread(changes.Take(shown).Skip(i).Count(ChangedBodies), changes[i].TypeName,
+                    new Noun("type", "types"), "a call with a namespace or a smaller limit");
+        }
+        var notShown = new[]
+        {
+            NotCompared(comparer),
+            NotLoadedLine(changes.Take(shown).Select(change => change.Reading), new Noun("type", "types"), "marked bodies"),
+            unread,
+        }.OfType<string>().ToList();
+        return ListOutput.Format(changes.Select(FormatTypeChange).ToList(), limit,
+            new Noun("changed type", "changed types"),
+            notShown: notShown.Count > 0 ? string.Join("\n", notShown) : null);
+
+        static bool ChangedBodies(AssemblyComparer.TypeChange change) =>
+            (change.Kinds & AssemblyComparer.ChangeKinds.Bodies) != 0;
+    }
+
+    /// <summary>
+    /// The line a list ends with where the call's time ran out before it read the changed bodies
+    /// of <paramref name="left"/> of the entries it shows in C#, the first named
+    /// <paramref name="first"/>; they keep the mark of a body changed in C#. <paramref name="fewer"/>
+    /// names the arguments that make a call read fewer.
+    /// </summary>
+    private static string Unread(int left, string first, Noun noun, string fewer) =>
+        $"Not checked: whether the changed bodies read alike in C# for {left} {(left == 1 ? noun.Singular : noun.Plural)} " +
+        $"from {first} on, which keep the mark of a change; the call's time ran out, and {fewer} reads fewer";
+
+    /// <summary>
+    /// The line a list ends with for the entries it shows whose bodies differ in C# only where a
+    /// build did not load a library their code uses (<see cref="AssemblyComparer.CSharpReading.Doubtful"/>),
+    /// naming the libraries of each build: <c>Not checked: whether 3 types marked bodies read alike
+    /// in C#: ILens could not load a library their code uses, whose types the decompiler writes as
+    /// unknown; in A Lib, Version=1.0.0.0</c>. Null where there is none.
+    /// </summary>
+    private static string NotLoadedLine(IEnumerable<AssemblyComparer.CSharpReading> readings, Noun noun, string marked)
+    {
+        var doubtful = readings.Where(reading => reading is { Doubtful: true }).ToList();
+        if (doubtful.Count == 0)
+            return null;
+        var (inA, inB) = (doubtful.SelectMany(reading => reading.NotLoadedA).Distinct().ToList(),
+            doubtful.SelectMany(reading => reading.NotLoadedB).Distinct().ToList());
+        var uses = new[] { Uses("A", inA), Uses("B", inB) }.OfType<string>();
+        var one = inA.Union(inB).Count() == 1;
+        return $"Not checked: whether {doubtful.Count} {(doubtful.Count == 1 ? noun.Singular : noun.Plural)} {marked} " +
+            $"read alike in C#: ILens could not load {(one ? "a library" : "libraries")} their code uses, whose " +
+            $"types the decompiler writes as unknown; {string.Join("; ", uses)}";
+
+        static string Uses(string build, List<string> libraries) =>
+            libraries.Count == 0 ? null : $"in {build} {string.Join(" and ", libraries)}";
     }
 
     /// <summary>
@@ -166,15 +228,39 @@ public static class CompareTool
         if ((kinds & AssemblyComparer.ChangeKinds.Declarations) != 0) parts.Add("declarations");
         if ((kinds & AssemblyComparer.ChangeKinds.Values) != 0) parts.Add("values");
         if ((kinds & AssemblyComparer.ChangeKinds.Bodies) != 0) parts.Add("bodies");
+        if ((kinds & AssemblyComparer.ChangeKinds.Il) != 0) parts.Add("il");
         return string.Join(",", parts);
     }
 
     private static string CompareMembers(AssemblyComparer comparer, string typeName, int limit)
     {
         var diff = comparer.CompareType(typeName);
-        var lines = diff.Changes
+        var changes = diff.Changes
             .OrderBy(change => change.Name, StringComparer.Ordinal)
             .ThenBy(change => change.Signature, StringComparer.Ordinal)
+            .ToList();
+
+        // The changed bodies of the members the list shows are read in C# as well, until the call's
+        // time ends, as the type list reads its types.
+        var shown = Math.Min(limit, changes.Count);
+        var readings = new List<AssemblyComparer.CSharpReading>();
+        string unread = null;
+        for (var i = 0; i < shown; i++)
+        {
+            if (changes[i].Changed is not { Count: > 0 } changed)
+                continue;
+            var reading = comparer.Read(changed, stopAtChange: false);
+            if (!reading.Complete)
+            {
+                unread = Unread(changes.Take(shown).Skip(i).Count(change => change.Changed is { Count: > 0 }),
+                    changes[i].Name, new Noun("member", "members"), "a call with a smaller limit");
+                break;
+            }
+            readings.Add(reading);
+            changes[i] = changes[i] with { Bodies = reading.Differ, IlBodies = reading.Alike };
+        }
+
+        var lines = changes
             .Select(change => change.Kind switch
             {
                 AssemblyComparer.MemberChangeKind.Added => $"+ {change.Signature}",
@@ -190,8 +276,14 @@ public static class CompareTool
                 $"in {diff.TypeName}, which only A has{Then("; ", WhereClause(diff.Elsewhere, "B", "it"))}",
             _ => $"in {diff.TypeName}",
         };
+        var notShown = new[]
+        {
+            NotCompared(comparer),
+            NotLoadedLine(readings, new Noun("member", "members"), "whose bodies changed"),
+            unread,
+        }.OfType<string>().ToList();
         var list = ListOutput.Format(lines, limit, new Noun("member change", "member changes"), subject,
-            NotCompared(comparer));
+            notShown.Count > 0 ? string.Join("\n", notShown) : null);
 
         // A change of the type's own declaration, which the type list marks metadata, shows in no
         // member, so the view ends with both declarations.
@@ -200,16 +292,26 @@ public static class CompareTool
 
     /// <summary>
     /// What follows a changed member's line where bodies changed. A property or event names its
-    /// accessors whose bodies changed, which are what member_name takes to compare the two bodies.
-    /// A method's line alone says that its body changed, unless the line holds two declarations,
-    /// so there the body is named. A constant has no body, so its line takes no mark; it holds
-    /// both values.
+    /// accessors whose bodies changed, which are what member_name takes to compare the two bodies,
+    /// those whose C# reads alike after <c>il:</c>. A method's line alone says that its body
+    /// changed, unless the line holds two declarations, so there the body is named; a body whose
+    /// C# reads alike is marked <c>il</c>. A constant has no body, so its line takes no mark; it
+    /// holds both values.
     /// </summary>
-    private static string BodiesMark(AssemblyComparer.MemberChange change) =>
-        change.Bodies is not { Count: > 0 } bodies ? ""
-        : change.Category != SymbolCategory.Method ? $" [{string.Join(",", bodies)}]"
-        : change.Kind == AssemblyComparer.MemberChangeKind.DeclarationChanged ? " [body]"
-        : "";
+    private static string BodiesMark(AssemblyComparer.MemberChange change)
+    {
+        var (bodies, il) = (change.Bodies ?? [], change.IlBodies);
+        if (change.Category != SymbolCategory.Method)
+        {
+            var parts = new List<string>(2);
+            if (bodies.Count > 0) parts.Add(string.Join(",", bodies));
+            if (il.Count > 0) parts.Add("il: " + string.Join(",", il));
+            return parts.Count > 0 ? $" [{string.Join("; ", parts)}]" : "";
+        }
+        return il.Count > 0 ? " [il]"
+            : bodies.Count > 0 && change.Kind == AssemblyComparer.MemberChangeKind.DeclarationChanged ? " [body]"
+            : "";
+    }
 
     private static string CompareBodies(AssemblyHost hostA, AssemblyHost hostB, AssemblyComparer comparer,
         string typeName, string memberName, SymbolResolver.MethodHint hint, CompareFormat format, int context)
@@ -243,7 +345,7 @@ public static class CompareTool
         // nearest class that has the name declares a constant of it, which hides a base class's
         // method of the name as in C#; a hint asks for a method.
         if (!hinted && comparer.ResolveConstantPair(aType, bType, memberName) is { } constants)
-            return CompareValues(constants.A, constants.B, elsewhere);
+            return CompareValues(comparer, constants.A, constants.B, elsewhere);
 
         var (a, b) = comparer.ResolveMethodPair(aType, bType, memberName, hint);
 
@@ -259,13 +361,17 @@ public static class CompareTool
             // asks A, unless A lacks the type or only B has a member of the name. A hint asks for a
             // method, which neither has, so with a hint it asks A whenever A has the type, and the
             // error lists A's overloads.
+            // Each build is asked by the name it gives the member, which differs where the name
+            // holds the code of an anonymous namespace the builds pair (AnonymousNamespaces).
+            var (aName, bName) = (comparer.NameIn(memberName, inB: false), comparer.NameIn(memberName, inB: true));
             var inB = a.Type is null
                 || (!hinted && b.Type is not null
-                    && !hostA.Resolver.HasMemberNamed(a.Type, memberName)
-                    && hostB.Resolver.HasMemberNamed(b.Type, memberName));
-            var (side, host, type, otherHost, otherType) =
-                inB ? ("B", hostB, b.Type, hostA, a.Type) : ("A", hostA, a.Type, hostB, b.Type);
-            var (symbol, origin, _) = host.Resolver.ResolveMember(type, memberName, hint);
+                    && !hostA.Resolver.HasMemberNamed(a.Type, aName)
+                    && hostB.Resolver.HasMemberNamed(b.Type, bName));
+            var (side, host, type, otherHost, otherType, name, otherName) = inB
+                ? ("B", hostB, b.Type, hostA, a.Type, bName, aName)
+                : ("A", hostA, a.Type, hostB, b.Type, aName, bName);
+            var (symbol, origin, _) = host.Resolver.ResolveMember(type, name, hint);
 
             // Only a method or an accessor has a body. A field has none, so it is an error that names
             // the constructors that set it. A property or event only one assembly has is the whole
@@ -274,19 +380,19 @@ public static class CompareTool
             var resolved = new AssemblyComparer.MemberSide(type, (IMember)symbol, origin);
             if (symbol is IField field)
             {
-                var (aField, bField) = inB ? (null, resolved) : (resolved, FieldIn(hostB, b.Type, memberName));
-                var (name, clause) = aField is not null && bField is not null
-                    ? Naming(aField, bField, memberName, "fields")
+                var (aField, bField) = inB ? (null, resolved) : (resolved, FieldIn(hostB, b.Type, bName));
+                var (fieldName, clause) = aField is not null && bField is not null
+                    ? Naming(comparer, aField, bField, memberName, "fields")
                     : (ReferenceFormatter.FormatSymbol(field), "");
-                throw new ArgumentException(FieldHasNoBody(name, clause,
+                throw new ArgumentException(FieldHasNoBody(fieldName, clause,
                     SettersOf(hostA, aField?.Member as IField), SettersOf(hostB, bField?.Member as IField), elsewhere));
             }
             if (symbol is IProperty or IEvent
-                && (inB || otherType is null || !otherHost.Resolver.HasMemberNamed(otherType, memberName)))
+                && (inB || otherType is null || !otherHost.Resolver.HasMemberNamed(otherType, otherName)))
                 return $"// {Reference(type, (IMember)symbol, origin)} — only {side} has it{elsewhere}.\n\n" +
                     MemberCode(host, side, type, (IMember)symbol, format);
             throw new ArgumentException(
-                NotAMethod(resolved, inB ? null : SameKindIn(hostB, b.Type, symbol, memberName), memberName));
+                NotAMethod(comparer, resolved, inB ? null : SameKindIn(hostB, b.Type, symbol, bName), memberName));
         }
 
         return CompareMethods(hostA, hostB, comparer, a, b, format, context, elsewhere);
@@ -324,7 +430,7 @@ public static class CompareTool
             return notChecked +
                 $"// {Reference(host, AssemblyComparer.MethodSide.Through(found), copy)} — only {side} finds it " +
                 $"through {pair.TypeDisplay}; in {other} {why}.\n\n" +
-                CodeToShow(host, side, found.Method, copy, format);
+                CodeToShow(host, side, found.Method, format);
         }
         return CompareMethods(hostA, hostB, comparer,
             AssemblyComparer.MethodSide.Through(pair.A), AssemblyComparer.MethodSide.Through(pair.B), format, context);
@@ -362,7 +468,7 @@ public static class CompareTool
                     $"in {other} {ReferenceFormatter.FormatTypeName(otherType)} does not meet the method's constraints"
                 : $"only {side} has it";
             return $"{notChecked}// {Reference(host, found, copy)} — {why}{elsewhere}.\n\n" +
-                CodeToShow(host, side, found.Method, copy, format);
+                CodeToShow(host, side, found.Method, format);
         }
 
         var aCopy = CopyToShow(hostA, a.Method, format);
@@ -373,14 +479,14 @@ public static class CompareTool
         // class. They are compared all the same, under a line that names both, each in full where
         // the two would read alike or where a short name among the types their lines write stands
         // for two different classes.
-        var oneMember = AssemblyComparer.AreOneMember(a.Method, b.Method);
+        var oneMember = comparer.AreOneMember(a.Method, b.Method);
         var subject = oneMember
             ? Reference(hostA, a, aCopy ?? bCopy)
             : $"{Reference(hostA, a, aCopy, b.Method)} in A and {Reference(hostB, b, bCopy, a.Method)} in B are different methods";
 
         // A method whose declaration changed is named with both declarations first, as the member
         // list writes it, since neither the verdict nor the IL of a body shows the declaration.
-        var declarations = notChecked + (oneMember ? DeclarationsLine(a.Method, b.Method) : "");
+        var declarations = notChecked + (oneMember ? DeclarationsLine(comparer, a.Method, b.Method) : "");
 
         // A reference assembly holds no code, so no body of one is compared. The other build's code
         // is all the code there is, so it is shown where that build has a body.
@@ -396,7 +502,7 @@ public static class CompareTool
             return missing != AssemblyHost.MissingBody.None
                 ? $"{declarations}// {subject} — {marked}, and {other} has no body for it{Reason(missing)}."
                 : $"{declarations}// {subject} — {marked} to compare with {other}'s.\n\n" +
-                    CodeToShow(otherHost, other, otherMethod, otherCopy, format);
+                    CodeToShow(otherHost, other, otherMethod, format);
         }
 
         // Where neither build has a body there is nothing to compare either, which two texts that
@@ -411,8 +517,10 @@ public static class CompareTool
         // the IL does not.
         if (comparer.HaveEqualCode(a.Method, b.Method))
             return $"{declarations}// {subject} — bodies are identical in both assemblies.";
-        var aBody = CodeToShow(hostA, "A", a.Method, aCopy, format);
-        var bBody = CodeToShow(hostB, "B", b.Method, bCopy, format);
+        // Side by side, the codes of anonymous namespaces the builds pair read alike, as the
+        // verdict above read them.
+        var aBody = comparer.Labeled(CodeToShow(hostA, "A", a.Method, format), inB: false);
+        var bBody = comparer.Labeled(CodeToShow(hostB, "B", b.Method, format), inB: true);
         if (aBody == bBody)
             return $"{declarations}// {subject} — bodies decompile alike in both assemblies, but their IL differs; " +
                 "format il shows where.";
@@ -421,7 +529,10 @@ public static class CompareTool
         // that the two are different methods, where a method was found, or that the code is
         // Burst's copy.
         var plain = ReferenceFormatter.FormatResolvedSignature(a.Method, a.Type);
-        var header = declarations + (subject != plain ? $"// {subject}\n" : "");
+        // A build that did not load a library its code uses shows that library's types as unknown,
+        // which reads as a difference the code need not have, so the C# view says so first.
+        var notLoaded = format == CompareFormat.Csharp ? NotCheckedLines(comparer.NotLoadedLines(a.Method, b.Method)) : "";
+        var header = notLoaded + declarations + (subject != plain ? $"// {subject}\n" : "");
         return (header.Length > 0 ? header + "\n" : "") +
             BodyDiff.Format(aBody, bBody, hostA.AssemblyPath, hostB.AssemblyPath, context, format == CompareFormat.Il);
     }
@@ -466,10 +577,10 @@ public static class CompareTool
     /// Burst's copy where there is one; where <paramref name="build"/> is a reference assembly, its
     /// declaration in place of the stub (<see cref="WithoutCode"/>).
     /// </summary>
-    private static string CodeToShow(AssemblyHost host, string build, IMethod method, IMethod copy, CompareFormat format) =>
+    private static string CodeToShow(AssemblyHost host, string build, IMethod method, CompareFormat format) =>
         host.IsReferenceAssembly ? WithoutCode(build, method)
         : format == CompareFormat.Il ? AssemblyComparer.CodeOf(host, method)
-        : host.DecompileMethod(copy ?? method) + host.CodeShownApart(method, shownInstead: copy);
+        : AssemblyComparer.CSharpOf(host, method);
 
     /// <summary>
     /// The answer for a name that finds members of different kinds in the two builds, such as a
@@ -518,7 +629,7 @@ public static class CompareTool
             {
                 var copy = CopyToShow(host, method, format);
                 header = Reference(host, new AssemblyComparer.MethodSide(side.Type, method, side.Origin, side.Namesakes), copy);
-                code = CodeToShow(host, build, method, copy, format);
+                code = CodeToShow(host, build, method, format);
             }
             else
             {
@@ -537,11 +648,11 @@ public static class CompareTool
     /// method's line cannot show an init accessor or an accessor's own accessibility beside its
     /// property's.
     /// </summary>
-    private static string DeclarationsLine(IMember a, IMember b)
+    private static string DeclarationsLine(AssemblyComparer comparer, IMember a, IMember b)
     {
         if (a is IMethod { AccessorOwner: { } aOwner } && b is IMethod { AccessorOwner: { } bOwner })
             (a, b) = (aOwner, bOwner);
-        return AssemblyComparer.DeclarationsDiffer(a, b) ? $"// {AssemblyComparer.DeclarationChange(a, b)}\n" : "";
+        return comparer.DeclarationsDiffer(a, b) ? $"// {AssemblyComparer.DeclarationChange(a, b)}\n" : "";
     }
 
     /// <summary>
@@ -598,7 +709,7 @@ public static class CompareTool
     /// finds two constants that the member list counts as a removal and an addition, the line names
     /// both with their types, as two methods are named with their return types.
     /// </summary>
-    private static string CompareValues(AssemblyComparer.ConstantSide a, AssemblyComparer.ConstantSide b,
+    private static string CompareValues(AssemblyComparer comparer, AssemblyComparer.ConstantSide a, AssemblyComparer.ConstantSide b,
         string elsewhere)
     {
         string Value(AssemblyComparer.ConstantSide side) => ConstantFormatter.ValueOf(side.Constant);
@@ -608,7 +719,7 @@ public static class CompareTool
             var (side, found) = a.Constant is null ? ("B", b) : ("A", a);
             return $"// {Reference(found, withType: false)} = {Value(found)} — only {side} has it{elsewhere}.";
         }
-        if (!AssemblyComparer.AreOneMember(a.Constant, b.Constant))
+        if (!comparer.AreOneMember(a.Constant, b.Constant))
         {
             // Two constants whose types read alike, or whose types are two of one short name, are
             // named with their types in full, and their values with them, since an enum's value
@@ -621,10 +732,11 @@ public static class CompareTool
                 Value, side => ConstantFormatter.ValueOf(side.Constant, full: true), Type);
             return $"// {aName} in A and {bName} in B are different constants — {aValue} in A, {bValue} in B.";
         }
-        return DeclarationsLine(a.Constant, b.Constant) +
+        return DeclarationsLine(comparer, a.Constant, b.Constant) +
             (!AssemblyComparer.ValuesDiffer(a.Constant, b.Constant)
                 ? $"// {Reference(a, withType: false)} — {Value(a)} in both assemblies."
-                : $"// {Reference(a, withType: false)} — {Value(a)} in A, {Value(b)} in B.");
+                : $"// {Reference(a, withType: false)} — {Value(a)} in A, {Value(b)} in B" +
+                    $"{AssemblyComparer.StoredNote(a.Constant, b.Constant)}.");
     }
 
     /// <summary>
@@ -672,13 +784,13 @@ public static class CompareTool
     /// declarations where they read otherwise or are two members, as <see cref="Naming"/> writes
     /// them.
     /// </summary>
-    private static string NotAMethod(AssemblyComparer.MemberSide inA, AssemblyComparer.MemberSide inB, string memberName)
+    private static string NotAMethod(AssemblyComparer comparer, AssemblyComparer.MemberSide inA, AssemblyComparer.MemberSide inB, string memberName)
     {
         if (inA.Member is not (IProperty or IEvent))
             return $"{ReferenceFormatter.FormatSymbol(inA.Member)} has no body.";
         var (name, clause) = inB is null
             ? (ReferenceFormatter.FormatSymbol(inA.Member), "")
-            : Naming(inA, inB, memberName, inA.Member is IProperty ? "properties" : "events");
+            : Naming(comparer, inA, inB, memberName, inA.Member is IProperty ? "properties" : "events");
         return $"{name} is {(inA.Member is IProperty ? "a property" : "an event")}{clause}; " +
             $"compare its accessors, {Accessors(inA.Member, inB?.Member ?? inA.Member)}.";
 
@@ -727,11 +839,11 @@ public static class CompareTool
     /// type or a move to a base class, the name under the type asked about, and both declarations,
     /// each followed by where its build found it when that is not the type asked about.
     /// </summary>
-    private static (string Name, string Clause) Naming(AssemblyComparer.MemberSide a, AssemblyComparer.MemberSide b,
+    private static (string Name, string Clause) Naming(AssemblyComparer comparer, AssemblyComparer.MemberSide a, AssemblyComparer.MemberSide b,
         string memberName, string plural)
     {
-        if (AssemblyComparer.AreOneMember(a.Member, b.Member))
-            return (ReferenceFormatter.FormatSymbol(a.Member), AssemblyComparer.DeclarationsDiffer(a.Member, b.Member)
+        if (comparer.AreOneMember(a.Member, b.Member))
+            return (ReferenceFormatter.FormatSymbol(a.Member), comparer.DeclarationsDiffer(a.Member, b.Member)
                 ? $", and its declaration changed: {AssemblyComparer.DeclarationChange(a.Member, b.Member)}"
                 : "");
         // Two declarations that read alike, as after a type gave way to one of the same name in

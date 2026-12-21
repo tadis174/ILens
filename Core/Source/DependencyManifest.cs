@@ -116,13 +116,17 @@ internal sealed class DependencyManifest
 
             // Every target of the manifest counts here, not only the assembly's, so that the check
             // does not rest on which of them a search takes: one the SDK wrote leads out under none.
+            // The check reads the folder as ILSpyX's analyzers search it, with the package root
+            // lowercased too: on a file system that tells case apart, a root with a capital letter
+            // then leads them to another folder, such as another user's home.
             var leadsOut = EveryEntry(root).Any(entry => lookupPaths.Any(lookup =>
-                Folder(lookup, entry.Library, entry.File) is not { } folder || !LiesUnder(folder, lookup)))
+                Folder(lookup, entry.Library, entry.File) is not { } folder
+                || !LiesUnder(folder.ToLowerInvariant(), lookup)))
                 ? $"its dependency manifest, {name}, names a folder outside the NuGet package folders"
                 : null;
 
             var folders = new List<string>();
-            var seen = new HashSet<string>();
+            var seen = new HashSet<string>(PathGuard.PathComparer);
             foreach (var lookup in lookupPaths)
                 foreach (var (library, runtimeFile) in SearchedEntries(root, targetFramework))
                     if (Folder(lookup, library, runtimeFile) is { } folder && seen.Add(folder)
@@ -199,18 +203,20 @@ internal sealed class DependencyManifest
             : null;
 
     /// <summary>
-    /// The folder the decompiler takes for <paramref name="runtimeFile"/> of the library keyed
-    /// <paramref name="library"/>, <c>name/version</c>, under <paramref name="lookup"/>, or null
-    /// where it could not take one: a file without a folder part, such as a root, ends its search
-    /// with an exception.
+    /// The folder of <paramref name="runtimeFile"/> of the library keyed <paramref name="library"/>,
+    /// <c>name/version</c>, under <paramref name="lookup"/>, or null where none can be taken: a file
+    /// without a folder part, such as a root, ends the decompiler's search with an exception. The
+    /// part below the package root is lowercased, as NuGet writes a package's id and version; the
+    /// decompiler lowercases the root as well, which on a file system that tells case apart names
+    /// another folder than a root with a capital letter, such as a home folder /Users/Name.
     /// </summary>
     private static string Folder(string lookup, string library, string runtimeFile)
     {
         var parts = library.Split('/');
         try
         {
-            return Path.Combine(lookup, parts[0], parts.Length > 1 ? parts[1] : UnknownVersion,
-                Path.GetDirectoryName(runtimeFile)!).ToLowerInvariant();
+            return Path.Combine(lookup, Path.Combine(parts[0], parts.Length > 1 ? parts[1] : UnknownVersion,
+                Path.GetDirectoryName(runtimeFile)!).ToLowerInvariant());
         }
         catch (ArgumentException)
         {

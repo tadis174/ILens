@@ -130,6 +130,55 @@ public sealed class FSharpOverrideTests : IClassFixture<ILensServerFixture>
     }
 
     [Fact]
+    public async Task Decompile_WritesAnFSharpExplicitImplementationAsCSharpDoes()
+    {
+        // The F# compiler writes a class's implementation of IDisposable.Dispose private, virtual and
+        // not sealed. C# writes an explicit implementation without virtual, and decompiled code
+        // without an accessibility, where the decompiler alone writes protected virtual.
+        Assert.Equal(
+            "2 members of public class FSharpOverrides.Resource : IDisposable:\n" +
+            "2 methods:\n" +
+            "  public Resource()\n" +
+            "  private void System.IDisposable.Dispose()",
+            await ListMembers("FSharpOverrides.Resource"));
+        string resource = await Decompile("FSharpOverrides.Resource");
+        Assert.Contains("\n\tvoid IDisposable.Dispose()\n", resource);
+        Assert.DoesNotContain("virtual", resource);
+    }
+
+    [Fact]
+    public async Task Decompile_WritesAnFSharpImplementationThatIsNotANewSlotWithoutSealed()
+    {
+        // The F# compiler writes a union's implementation of IComparable<T>.CompareTo final and
+        // without the new-slot flag. The decompiler finds no base member and writes sealed, or
+        // virtual sealed in a class that is not sealed, which C# does not allow on a member that
+        // overrides nothing; the member list writes no word.
+        var fsharpCore = Path.Combine(Path.GetDirectoryName(_overridesPath)!, "FSharp.Core.dll");
+        string compareTo = await CallToolText("decompile", new()
+        {
+            ["assembly"] = fsharpCore,
+            ["type_name"] = "Microsoft.FSharp.Collections.FSharpList<T>",
+            ["member_name"] = "CompareTo",
+            ["parameter_types"] = new[] { "FSharpList<T>" },
+        });
+        Assert.Contains("\npublic int CompareTo(FSharpList<T> obj)\n", compareTo);
+
+        // An abstract method without the flag, which the decompiler writes abstract virtual.
+        Assert.Contains("\npublic abstract void Completed();\n", await CallToolText("decompile", new()
+        {
+            ["assembly"] = fsharpCore,
+            ["type_name"] = "Microsoft.FSharp.Control.ObservableModule.BasicObserver<T>",
+            ["member_name"] = "Completed",
+        }));
+        Assert.Contains("  public int CompareTo(FSharpList<T> obj)\n", await CallToolText("list_members", new()
+        {
+            ["assembly"] = fsharpCore,
+            ["type_name"] = "Microsoft.FSharp.Collections.FSharpList<T>",
+            ["name_contains"] = "CompareTo",
+        }) + "\n");
+    }
+
+    [Fact]
     public async Task CallSites_OfAnOverrideOfAnFSharpSlot_ListTheCallsThroughTheSlot()
     {
         Assert.Equal(

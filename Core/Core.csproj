@@ -5,7 +5,7 @@
     <AssemblyName>ILens</AssemblyName>
     <RootNamespace>ILens</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>16</Version>
+    <Version>17</Version>
     <!-- .NET appends the git commit SHA to AssemblyInformationalVersion by default,
          which makes the binary differ on every commit even when no source changed.
          Two things make that worthless here. The runtime strips the suffix before
@@ -54,6 +54,8 @@
         of that line.
       </Hold>
     </PackageReference>
+    <!-- An update of the MCP SDK is measured with Tests/ask-server.ps1 -ToolList before and
+         after, since the tool list a client loads is paid in its tokens. -->
     <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
   </ItemGroup>
   <!--

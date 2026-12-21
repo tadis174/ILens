@@ -152,11 +152,19 @@ public static class InterfaceImplementations
             var bindsByName = !member.IsStatic && member is not IMethod { IsConstructor: true };
             foreach (var type in declaring.ParentModule.TypeDefinitions)
             {
+                // A class whose base types cannot all be read may derive from the member's class
+                // and bind it, so the answer names it as not checked.
+                if (TypeWalker.PassedOver(type, out var cause))
+                {
+                    var passedOver = UnreadBase.Undecodable(cause);
+                    unread.TryAdd(passedOver.TypeName, passedOver);
+                    continue;
+                }
                 // A class keeps its base class's bindings unless it lists an interface, and a
                 // type that could not be read is of no known kind, so a class is passed over
                 // only where each of its direct base types is a class.
                 if (type.Kind != TypeKind.Class || type.Equals(declaring)
-                    || type.DirectBaseTypes.All(direct => direct.Kind == TypeKind.Class))
+                    || TypeWalker.DirectBases(type).All(direct => direct.Kind == TypeKind.Class))
                     continue;
                 var typeLevels = Chain(type).Levels;
                 if (!typeLevels.Any(level => declaring.Equals(level.GetDefinition())))
@@ -247,6 +255,14 @@ public static class InterfaceImplementations
         var unread = new Dictionary<string, UnreadBase>(StringComparer.Ordinal);
         foreach (var type in interfaceDefinition.ParentModule.TypeDefinitions)
         {
+            // A class whose base types cannot all be read may list the interface, so the answer
+            // names it as not checked.
+            if (TypeWalker.PassedOver(type, out var cause))
+            {
+                var passedOver = UnreadBase.Undecodable(cause);
+                unread.TryAdd(passedOver.TypeName, passedOver);
+                continue;
+            }
             if (type.Equals(interfaceDefinition)
                 || !type.GetAllBaseTypeDefinitions().Any(baseType => interfaceDefinition.Equals(baseType)))
                 continue;
@@ -351,7 +367,7 @@ public static class InterfaceImplementations
     {
         HashSet<string> rows = null;
         HashSet<string> ofBaseClass = null;
-        foreach (var named in type.DirectBaseTypes)
+        foreach (var named in TypeWalker.DirectBases(type))
         {
             if (named.Kind != TypeKind.Interface)
                 continue;
@@ -362,7 +378,7 @@ public static class InterfaceImplementations
                 var name = listed.ReflectionName;
                 if (name != named.ReflectionName)
                 {
-                    rows ??= InterfaceNames(type.DirectBaseTypes);
+                    rows ??= InterfaceNames(TypeWalker.DirectBases(type));
                     if (!rows.Contains(name))
                     {
                         ofBaseClass ??= TypeWalker.BaseClassOf(type) is { } baseClass

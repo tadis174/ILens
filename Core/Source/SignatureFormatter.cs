@@ -128,7 +128,7 @@ public static class SignatureFormatter
             ? (type.EnumUnderlyingType is { } underlying && !underlying.IsKnownType(KnownTypeCode.Int32)
                 ? [Format(underlying)]
                 : new List<string>())
-            : type.DirectBaseTypes
+            : TypeWalker.DirectBases(type)
                 .Where(b => b.ReflectionName is not ("System.Object" or "System.ValueType" or "System.Enum"
                     or "System.MulticastDelegate" or "System.Delegate"))
                 .Select(Format)

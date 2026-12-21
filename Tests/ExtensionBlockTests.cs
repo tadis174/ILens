@@ -296,6 +296,28 @@ public sealed class ExtensionBlockTests : IClassFixture<ILensServerFixture>
         }));
     }
 
+    // compare names a block's member by the method the compiler made of it, as every answer but
+    // list_members does, since that is the name its member_name takes: a line of its member list
+    // leads to the member's code. CallShapes.dll has no GaugeExtensions, so every member is one
+    // only InterfaceShapes.dll has.
+    [Fact]
+    public async Task Compare_NamesABlocksMembersByTheCompilersMethods_WhichItsMemberNameTakes()
+    {
+        var builds = new Dictionary<string, object?>
+        {
+            ["assembly_a"] = _interfaceShapesPath,
+            ["assembly_b"] = Path.Combine(Path.GetDirectoryName(_server.AssemblyPath)!, "CallShapes.dll"),
+            ["type_name"] = Blocks,
+        };
+        var members = (await CallToolText("compare", builds)).Split('\n');
+        Assert.Contains("- public static int get_Doubled(Gauge gauge)", members);
+        Assert.Contains("- public static void set_Offset(Gauge gauge, int value)", members);
+        Assert.DoesNotContain(members, line => line.Contains("Doubled { get; }"));
+
+        var getter = await CallToolText("compare", new(builds) { ["member_name"] = "get_Doubled" });
+        Assert.StartsWith($"// {Blocks}.get_Doubled(Gauge) → int — only A has it.", getter);
+    }
+
     // C# writes no array type before a member's name, so a block's static member for an array or
     // for a span an array converts to is neither listed nor found through the array.
     [Fact]

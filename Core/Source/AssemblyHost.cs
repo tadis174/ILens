@@ -103,6 +103,58 @@ public sealed class AssemblyHost : IDisposable
     private ArgumentException NotAnAssembly(string reason) => new($"{AssemblyPath} is not a .NET assembly: {reason}.");
 
     /// <summary>
+    /// Whether the file begins with two zero bytes, as no Windows library, program or object file
+    /// does: the reader of PE files reads a file that does not begin with 'MZ' as an object file,
+    /// whose first two bytes name its machine, and takes zero bytes there for an object file of no
+    /// machine.
+    /// </summary>
+    private static bool BeginsWithNoMachine(string path)
+    {
+        Span<byte> head = stackalloc byte[2];
+        try
+        {
+            using var file = File.OpenRead(path);
+            return file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) == head.Length
+                && head[0] == 0 && head[1] == 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether the file begins as a native library or program of Linux or macOS does, which the
+    /// reader of PE files only calls a format it does not read: ELF, a Mach-O file of either byte
+    /// order and word size, or a universal Mach-O file, with 32 or 64 bit offsets. A Java class file
+    /// begins as a universal file with 32 bit offsets does, followed by its version, 45 or more, where
+    /// a universal file counts its architectures,
+    /// a handful; a count above 30 is taken for a class file.
+    /// </summary>
+    private static bool IsUnixNativeLibrary(string path)
+    {
+        Span<byte> head = stackalloc byte[8];
+        try
+        {
+            using var file = File.OpenRead(path);
+            if (file.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) < head.Length)
+                return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        uint magic = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(head);
+        return magic switch
+        {
+            0x7F454C46 => true,                                     // ELF
+            0xFEEDFACE or 0xFEEDFACF or 0xCEFAEDFE or 0xCFFAEDFE => true,  // Mach-O
+            0xCAFEBABE or 0xCAFEBABF => System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(head[4..]) is > 0 and <= 30,
+            _ => false,
+        };
+    }
+
+    /// <summary>
     /// Symbol resolver bound to this host's type system. Lazily constructed on
     /// first access. A race between concurrent readers costs at most a second
     /// resolver, which builds its own tables when asked.
@@ -136,24 +188,38 @@ public sealed class AssemblyHost : IDisposable
         // Wait for the assembly to load and get its type system
         // (LoadedAssembly loads asynchronously). A file that is no .NET assembly gets a sentence
         // saying so rather than the exception of the library that reads it.
+        // Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: SingleFileBundle finds a
+        // single-file bundle by its signature, and PEFile throws MetadataFileNotSupportedException
+        // for a PE or object file without .NET metadata, a file of 64 zero bytes included.
+        // Library behavior, read in ICSharpCode.ILSpyX 11.2.0.10050: the load task throws
+        // MetadataFileNotSupportedException for a PE file without .NET metadata, and reads a file no
+        // loader takes, one that does not begin with 'MZ' included, as such a PE file; it throws
+        // BadImageFormatException for a format it does not read, loads a single-file bundle or a ZIP
+        // archive as a package without a metadata file, and a portable program database as a
+        // metadata-only file, for which GetTypeSystemOrNull returns null. The cases:
+        // AFileThatIsNoAssembly_GetsASentenceSayingSo, AFileThatHoldsNoAssemblyOfItsOwn_GetsASentenceSayingWhatItIs
+        // and ANativeLibrary_GetsASentenceSayingItIsNoAssembly in ObjectMemberTests.
+        ICSharpCode.ILSpyX.FileLoaders.LoadResult loaded;
         try
         {
-            _ = _loadedAssembly.GetLoadResultAsync().GetAwaiter().GetResult();
+            loaded = _loadedAssembly.GetLoadResultAsync().GetAwaiter().GetResult();
         }
         catch (MetadataFileNotSupportedException)
         {
-            throw NotAnAssembly("it holds no .NET metadata, as a native library does");
+            throw BeginsWithNoMachine(AssemblyPath)
+                ? new ArgumentException($"{AssemblyPath} is not a .NET assembly ILens can read: Unknown file format.")
+                : NotAnAssembly("it holds no .NET metadata, as a native library does");
         }
         catch (BadImageFormatException e)
         {
-            throw new ArgumentException($"{AssemblyPath} is not a .NET assembly ILens can read: {e.Message}");
+            throw IsUnixNativeLibrary(AssemblyPath)
+                ? NotAnAssembly("it holds no .NET metadata, as a native library does")
+                : new ArgumentException($"{AssemblyPath} is not a .NET assembly ILens can read: {e.Message}");
         }
-        // Library behavior, read in ICSharpCode.ILSpyX 11.2.0.10050: the load task throws
-        // MetadataFileNotSupportedException for a PE file without .NET metadata and
-        // BadImageFormatException for a format it does not read, and loads a portable program
-        // database as a metadata-only file, for which GetTypeSystemOrNull returns null. The cases:
-        // AFileThatIsNoAssembly_GetsASentenceSayingSo and ANativeLibrary_GetsASentenceSayingItIsNoAssembly
-        // in ObjectMemberTests.
+        if (loaded.Package is { } package)
+            throw NotAnAssembly(package.Kind == LoadedPackage.PackageKind.Bundle
+                ? "it is a single-file application, which bundles its assemblies into the program file; inspect them where it was built, or extract them first"
+                : "it is a ZIP archive, such as a NuGet package; unpack it and inspect the assemblies it holds");
         TypeSystem = _loadedAssembly.GetTypeSystemOrNull()
             ?? throw (_loadedAssembly.GetMetadataFileOrNull() is { IsMetadataOnly: true }
                 ? NotAnAssembly("it holds metadata alone, as a program database does")
@@ -356,6 +422,8 @@ public sealed class AssemblyHost : IDisposable
     /// The field keyword stays on although it writes a static auto-property with a setter and an
     /// initializer, in a class that declares a static constructor, over its backing field: such a
     /// property is rarer than one written with the keyword, and either way the backing field shows.
+    /// AlwaysMoveInitializer, which would turn that store into an initializer, stays unset: the
+    /// comparison's counts favored the keyword with it off.
     /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: C# 14 is the latest
     /// language version, SetLanguageVersion switches these features on from C# 12, 13 and 14, and
     /// with the field keyword on, a store to a static property's backing field in a static
@@ -463,6 +531,36 @@ public sealed class AssemblyHost : IDisposable
         typeNames
             .Select(typeName => _decompiler.TypeSystem.FindType(typeName).GetDefinition())
             .FirstOrDefault(found => found is { ParentModule: MetadataModule });
+
+    /// <summary>
+    /// Those of <paramref name="assemblies"/>, assembly names as the disassembly writes them before
+    /// a type, that this assembly references and that the reference search did not load, each as
+    /// an answer names a library, <c>Name, Version=…</c>, in the order of the references. The
+    /// decompiler writes a type of such a library as unknown, and a value of its enums as a
+    /// number.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the decompiler's type system
+    /// holds a MetadataModule for each reference the search loaded and none for one it did not,
+    /// and the decompiler writes such a reference's types as unknown and its enum values as numbers.
+    /// The case: CSharpVerdictTests.ABuildThatLacksALibraryItsCodeUses_KeepsBodies_AndTheAnswersNameTheLibrary.
+    /// </remarks>
+    public IReadOnlyList<string> NotLoaded(IReadOnlySet<string> assemblies)
+    {
+        var metadata = _peFile.Metadata;
+        var loaded = _decompiler.TypeSystem.Modules.OfType<MetadataModule>()
+            .Select(module => module.AssemblyName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var notLoaded = new List<string>();
+        foreach (var handle in metadata.AssemblyReferences)
+        {
+            var reference = metadata.GetAssemblyReference(handle);
+            var name = metadata.GetString(reference.Name);
+            if (assemblies.Contains(name) && !loaded.Contains(name))
+                notLoaded.Add(SymbolResolver.FormatAssembly(name, reference.Version));
+        }
+        return notLoaded;
+    }
 
     /// <summary>
     /// The class <paramref name="typeName"/> names in the decompiler's type system, which holds
@@ -757,7 +855,10 @@ public sealed class AssemblyHost : IDisposable
     /// handle decompiles that type alone through DoDecompile, without that check. Alone, the
     /// declaration lacks the new modifier that SetNewModifier gives a nested type only from
     /// DoDecompile of its declaring type, and a name that is ambiguous among the outer type's
-    /// using lines is written short. The cases: ANestedType_IsDecompiledOnItsOwn and
+    /// using lines is written short. Both are kept: copying ILSpy's private SetNewModifier rule
+    /// would bind ILens to it for a handful of cases, cutting the declaration out of the declaring
+    /// type's tree would cost that type's decompile on every call, and hiding without the
+    /// modifier is still C#. The cases: ANestedType_IsDecompiledOnItsOwn and
     /// ATypeTheDecompilerFoldsIntoAMethod_IsDecompiledAsTheCompilerGeneratedIt in NestedTypeTests,
     /// and for the new modifier MonoMod.Core.Interop.CoreCLR.V100.ICorJitInfoVtable in Harmony
     /// 2.4.3.
@@ -1344,7 +1445,9 @@ public sealed class AssemblyHost : IDisposable
         // The one of slots that the method overrides, or a nil handle. An override is virtual
         // by its flags and has the name of the declaration it overrides, which are cheap
         // filters; only a method that passes both is looked up. Whether it is a new slot does
-        // not filter: an override with a more specific return type is one.
+        // not filter: an override with a more specific return type is one. A method of a class
+        // whose base types cannot all be read (TypeWalker.PassedOver) is no override known, since
+        // no walk over them can be made.
         EntityHandle SlotOf(EntityHandle definition)
         {
             if (slotOf.TryGetValue(definition, out var slot))
@@ -1356,6 +1459,7 @@ public sealed class AssemblyHost : IDisposable
             slot = (row.Attributes & dispatch) == System.Reflection.MethodAttributes.Virtual
                 && slotNames.Contains(metadata.GetString(row.Name))
                 && module.GetDefinition(handle) is { } method
+                && !TypeWalker.PassedOver(method.DeclaringTypeDefinition, out _)
                 && Overriding.Of(method)
                 && SymbolResolver.SlotDeclarationOf(method) is { } declaration
                 && declaration.ParentModule == module
@@ -1775,6 +1879,31 @@ public sealed class AssemblyHost : IDisposable
             };
             disasm.Disassemble(_peFile, handle);
             return StripRvaHeader(output.ToString());
+        }
+    }
+
+    /// <summary>
+    /// The IL header of <paramref name="method"/>, its <c>.method</c> line with its signature, which
+    /// names each type it takes or returns with the library it comes from; null for a method this
+    /// assembly does not define.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ReflectionDisassembler's
+    /// DisassembleMethodHeader writes a type of another assembly with that assembly's name in
+    /// brackets before it, as the body's disassembly does. The case:
+    /// CSharpVerdictTests.ABuildThatLacksALibraryItsCodeUses_KeepsBodies_AndTheAnswersNameTheLibrary,
+    /// whose method names the other library only in its return type.
+    /// </remarks>
+    public string DisassembleMethodHeader(IMethod method)
+    {
+        var token = method.MetadataToken;
+        if (token.IsNil || token.Kind != HandleKind.MethodDefinition) return null;
+        lock (_decompilerLock)
+        {
+            var output = new PlainTextOutput(CodeWriter());
+            new ReflectionDisassembler(output, CancellationToken.None)
+                .DisassembleMethodHeader(_peFile, (MethodDefinitionHandle)token);
+            return output.ToString();
         }
     }
 
@@ -2942,24 +3071,29 @@ public sealed class AssemblyHost : IDisposable
     /// <c>Implemented By</c> analyzers (per method, property, event) but no type-level
     /// equivalent. Includes derived interfaces alongside concrete classes and structs —
     /// they are also "types whose base set contains this interface", which is the most
-    /// useful framing for the cross-ref question.
+    /// useful framing for the cross-ref question. <c>PassedOver</c> holds the classes whose base
+    /// types cannot all be read (<see cref="TypeWalker.UndecodableIn"/>), which may implement it.
     /// </summary>
-    public IReadOnlyList<ISymbol> FindImplementingTypes(ITypeDefinition interfaceType)
+    public (IReadOnlyList<ISymbol> Types, IReadOnlyList<UnreadBase> PassedOver) FindImplementingTypes(
+        ITypeDefinition interfaceType)
     {
         // ReflectionName, not FullName: it carries the generic arity, so IComparable and
         // IComparable<T> are told apart.
         var target = interfaceType.ReflectionName;
         var results = new List<ISymbol>();
+        var passedOver = new Dictionary<string, UnreadBase>(StringComparer.Ordinal);
         foreach (var type in TypeSystem.MainModule.TypeDefinitions)
         {
             // Equals, not ==: the type system is uncached, so every lookup hands out a new
             // object for the same type, and a reference comparison never matches.
             if (type.Equals(interfaceType))
                 continue;
-            if (type.GetAllBaseTypeDefinitions().Any(b => b.ReflectionName == target))
+            if (TypeWalker.PassedOver(type, out var cause))
+                passedOver.TryAdd(cause.ReflectionName, UnreadBase.Undecodable(cause));
+            else if (type.GetAllBaseTypeDefinitions().Any(b => b.ReflectionName == target))
                 results.Add(type);
         }
-        return results;
+        return (results, [.. passedOver.Values]);
     }
 
     /// <summary>
@@ -2968,7 +3102,10 @@ public sealed class AssemblyHost : IDisposable
     /// name it (<see cref="TypeWalker.ListedUnder"/>), from the resolver's table, which takes a
     /// Visual Basic module's and an F# class's as well (<see cref="SymbolResolver.ExtensionMethods"/>).
     /// A method for a base type or an interface of the type is not listed: the list names the
-    /// methods written for exactly this type, and the lookup by name finds the others.
+    /// methods written for exactly this type, and the lookup by name finds the others. Through
+    /// System.String or System.Span`1 that leaves out the methods for the read-only span C# 14
+    /// converts the type to, and no line says where they are listed, since the lookup by name
+    /// finds them as well.
     /// </summary>
     /// <remarks>
     /// ILSpyX's "Extension Methods" analyzer is not run. It looks only in the classes ILSpy marks
@@ -3000,7 +3137,11 @@ public sealed class AssemblyHost : IDisposable
     /// member declared anew between the two hides. They look at a type's methods without its
     /// accessors, so an accessor has no overrides for them.
     /// </remarks>
-    public IReadOnlyList<ISymbol> FindOverrides(IMember member)
+    /// <returns>
+    /// The overrides, and the classes passed over whose base types cannot all be read
+    /// (<see cref="TypeWalker.UndecodableIn"/>), which may derive from the member's class.
+    /// </returns>
+    public (IReadOnlyList<ISymbol> Members, IReadOnlyList<UnreadBase> PassedOver) FindOverrides(IMember member)
     {
         var asked = member.MemberDefinition;
         // Most members asked about are not virtual, and nothing overrides one that is not, one
@@ -3011,11 +3152,17 @@ public sealed class AssemblyHost : IDisposable
         if (asked.DeclaringTypeDefinition is not { Kind: not TypeKind.Interface, IsSealed: false } declaring
             || !Overriding.IsVirtual(asked)
             || Overriding.IsSealed(asked))
-            return [];
+            return ([], []);
 
         var results = new List<ISymbol>();
+        var passedOver = new Dictionary<string, UnreadBase>(StringComparer.Ordinal);
         foreach (var type in TypeSystem.MainModule.TypeDefinitions)
         {
+            if (TypeWalker.PassedOver(type, out var cause))
+            {
+                passedOver.TryAdd(cause.ReflectionName, UnreadBase.Undecodable(cause));
+                continue;
+            }
             // Equals, not ==: the type system hands out a new object for the same type.
             if (type.Equals(declaring)
                 || !type.GetNonInterfaceBaseTypes().Any(baseType => declaring.Equals(baseType.GetDefinition())))
@@ -3033,7 +3180,7 @@ public sealed class AssemblyHost : IDisposable
                     .Where(method => method.Name == accessor.Name && Reaches(method, accessor))).FirstOrDefault() is { } first)
                 results.Add(first);
         }
-        return results;
+        return (results, [.. passedOver.Values]);
 
         static bool Reaches(IMember candidate, IMember asked) =>
             Overriding.OverriddenMembers(candidate).Any(overridden => overridden.MemberDefinition.Equals(asked));

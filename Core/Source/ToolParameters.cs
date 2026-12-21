@@ -11,7 +11,7 @@ public static class ParameterDescriptions
     public const string Assembly = "Path to the .NET assembly to inspect (must be under an allowed root).";
     public const string AssemblyA = "Path to the first assembly (must be under an allowed root).";
     public const string AssemblyB = "Path to the second assembly (must be under an allowed root).";
-    public const string TypeName = "Fully qualified type name, e.g. 'System.IO.File'.";
+    public const string TypeName = "Type, e.g. 'System.IO.File'; namespace optional.";
     public const string MemberName =
         "Member name, e.g. 'ReadAllText'; '.ctor' names a constructor, and get_X, set_X, add_X or remove_X an accessor.";
     public const string ParameterCount =

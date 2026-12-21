@@ -31,7 +31,9 @@ public static class DecompileTool
         using var lease = registry.GetOrLoad(assembly);
         var host = lease.Host;
         // A reference assembly's bodies are placeholders, which would read as its code. The check
-        // comes before any name is resolved, since no name of it has code to show.
+        // comes before any name is resolved, since no name of it has code to show. An enum or a
+        // delegate is refused as well: its declarations alone would answer list_members' question,
+        // and a reference assembly's declarations are not the library's.
         if (host.IsReferenceAssembly)
             throw AssemblyHost.ReferenceAssemblyError("there is no code to decompile", AssemblyHost.AskForCodeElsewhere);
         var resolver = host.Resolver;

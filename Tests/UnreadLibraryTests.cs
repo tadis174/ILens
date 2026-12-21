@@ -291,7 +291,7 @@ public sealed class UnreadLibraryTests : IClassFixture<UnreadLibraryTests.OtherV
 
     private static string NewFolder() =>
         Directory.CreateDirectory(
-            Path.Combine(Path.GetTempPath(), "ILens-unread-" + Guid.NewGuid().ToString("N"))).FullName;
+            Path.Combine(TempFolder.Path, "ILens-unread-" + Guid.NewGuid().ToString("N"))).FullName;
 
     private static string CopyUser(string root)
     {

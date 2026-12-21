@@ -27,6 +27,10 @@ public sealed class ReferenceBoundsTests
 
     private const string ManifestLeadsOut = "names a folder outside the NuGet package folders";
 
+    // A reference named by a path from the assembly's folder, written with the system's separator:
+    // off Windows a backslash is a character of a file name, which a name may hold.
+    private static readonly string RelativeReference = Path.Combine("..", "Outside", "ExternalLib");
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -62,7 +66,14 @@ public sealed class ReferenceBoundsTests
         await using var client = await layout.StartServer();
 
         Assert.Contains(InheritedMember, await ListMembers(client, assembly));
-        Assert.Equal($"No symbols instantiating {Gadget}", await Analyze(client, assembly, Gadget, "instantiated_by"));
+        // ILSpyX's analyzers search the package folder with its whole path lowercased, which on a
+        // file system that tells case apart is another folder where the path holds a capital letter.
+        bool analyzersLeadOut = !OperatingSystem.IsWindows() && layout.Packages != layout.Packages.ToLowerInvariant();
+        Assert.Equal(
+            analyzersLeadOut
+                ? NotRun(Path.GetFileName(assembly), $"its dependency manifest, Packaged.deps.json, {ManifestLeadsOut}")
+                : $"No symbols instantiating {Gadget}",
+            await Analyze(client, assembly, Gadget, "instantiated_by"));
     }
 
     // Neither the decompiler nor ILSpyX's analyzers read a manifest for an assembly built for the
@@ -105,7 +116,7 @@ public sealed class ReferenceBoundsTests
     public async Task AReferenceNamedByAPath_IsNotLookedUp(bool absolute)
     {
         await using var layout = new Layout();
-        string reference = absolute ? Path.Combine(layout.Outside, "ExternalLib") : @"..\Outside\ExternalLib";
+        string reference = absolute ? Path.Combine(layout.Outside, "ExternalLib") : RelativeReference;
         string assembly = WidgetUserAssembly.Write(layout.Users, "Named.dll", reference);
         await using var client = await layout.StartServer();
 
@@ -123,14 +134,14 @@ public sealed class ReferenceBoundsTests
         await using var layout = new Layout();
         string manifested = WidgetUserAssembly.Write(layout.Users, "Read.dll");
         WriteManifest(manifested, "Planted/1.0.0", Path.Combine(layout.Outside, "ExternalLib.dll"));
-        string named = WidgetUserAssembly.Write(layout.Users, "Named.dll", @"..\Outside\ExternalLib");
+        string named = WidgetUserAssembly.Write(layout.Users, "Named.dll", RelativeReference);
         await using var client = await layout.StartServer();
 
         Assert.Equal(
             NotRun("Read.dll", $"its dependency manifest, Read.deps.json, {ManifestLeadsOut}"),
             await Analyze(client, manifested, Gadget, "instantiated_by"));
         Assert.Equal(
-            NotRun("Named.dll", @"it names a reference ..\Outside\ExternalLib, which is not a file name"),
+            NotRun("Named.dll", $"it names a reference {RelativeReference}, which is not a file name"),
             await Analyze(client, named, Gadget, "exposed_by"));
     }
 

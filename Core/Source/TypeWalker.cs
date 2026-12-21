@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Runtime.CompilerServices;
 using ICSharpCode.Decompiler.TypeSystem;
 using ICSharpCode.Decompiler.TypeSystem.Implementation;
 
@@ -175,7 +177,7 @@ public static class TypeWalker
         pending.Enqueue(counterpart);
         while (pending.TryDequeue(out var current))
         {
-            foreach (var baseType in current.DirectBaseTypes)
+            foreach (var baseType in DirectBases(current))
             {
                 if (!seen.Add(baseType.ReflectionName))
                     continue;
@@ -227,7 +229,7 @@ public static class TypeWalker
         pending.Enqueue(type);
         while (pending.TryDequeue(out var current))
         {
-            foreach (var baseType in current.DirectBaseTypes)
+            foreach (var baseType in DirectBases(current))
             {
                 if (!seen.Add(baseType.ReflectionName))
                     continue;
@@ -263,7 +265,7 @@ public static class TypeWalker
         pending.Enqueue(type);
         while (pending.TryDequeue(out var current))
         {
-            foreach (var baseType in current.DirectBaseTypes)
+            foreach (var baseType in DirectBases(current))
             {
                 if (baseType.Kind == TypeKind.Interface || baseType.GetDefinition() is null)
                 {
@@ -339,9 +341,88 @@ public static class TypeWalker
     {
         if (type.Kind == TypeKind.Interface)
             return null;
-        var first = type.DirectBaseTypes.FirstOrDefault();
+        var first = DirectBases(type).FirstOrDefault();
         return first?.Kind == TypeKind.Interface ? null : first;
     }
+
+    /// <summary>
+    /// The direct base types of <paramref name="type"/>, as ILSpy's <c>DirectBaseTypes</c> reads
+    /// them, or an error that names the class where they cannot be decoded
+    /// (<see cref="Decoding.Failed"/>), since the type system's own error names none.
+    /// ILens's own reads of a type's direct base types go through here; ILSpy's walks, such as
+    /// GetAllBaseTypes, read DirectBaseTypes and fail with the type system's error.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>DirectBaseTypes</c> reads
+    /// a base class the metadata reader cannot read as unknown, but passes on the
+    /// ArgumentOutOfRangeException of a base class whose signature names an array of rank 0, and
+    /// keeps nothing, so every read of the class's base types throws again, and so does every walk
+    /// over the base types of a class derived from it. The cases: UndecodableBaseTests.
+    /// </remarks>
+    public static IReadOnlyList<IType> DirectBases(IType type)
+    {
+        try
+        {
+            return [.. type.DirectBaseTypes];
+        }
+        catch (Exception e) when (Decoding.Failed(e))
+        {
+            throw new ArgumentException(
+                $"The base types of {ReferenceFormatter.FormatTypeName(type)} cannot be decoded.", e);
+        }
+    }
+
+    /// <summary>
+    /// The class among <paramref name="type"/> and its base types whose own base types cannot be
+    /// decoded (<see cref="DirectBases"/>), or null where every base type can be read.
+    /// </summary>
+    public static ITypeDefinition UndecodableBase(IType type)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<IType>();
+        pending.Enqueue(type);
+        while (pending.TryDequeue(out var current))
+        {
+            IEnumerable<IType> bases;
+            try
+            {
+                bases = [.. current.DirectBaseTypes];
+            }
+            catch (Exception e) when (Decoding.Failed(e))
+            {
+                return current.GetDefinition();
+            }
+            foreach (var baseType in bases)
+            {
+                if (seen.Add(baseType.ReflectionName))
+                    pending.Enqueue(baseType);
+            }
+        }
+        return null;
+    }
+
+    private static readonly ConditionalWeakTable<IModule, IReadOnlyDictionary<TypeDefinitionHandle, ITypeDefinition>>
+        UndecodableByModule = new();
+
+    /// <summary>
+    /// The types of <paramref name="module"/> whose base types cannot all be read, each with the
+    /// class among them whose own base types cannot be decoded (<see cref="UndecodableBase"/>):
+    /// that class and the classes derived from it. A walk over every class of an assembly passes
+    /// them over, since ILSpy's walks over base types fail on them, and its answer names the
+    /// classes it passed over (<see cref="UnreadBase.Undecodable"/>). Read once for each module.
+    /// </summary>
+    public static IReadOnlyDictionary<TypeDefinitionHandle, ITypeDefinition> UndecodableIn(IModule module) =>
+        UndecodableByModule.GetValue(module, read => read.TypeDefinitions
+            .Select(type => (Type: type, Cause: UndecodableBase(type)))
+            .Where(entry => entry.Cause is not null)
+            .ToDictionary(entry => (TypeDefinitionHandle)entry.Type.MetadataToken, entry => entry.Cause));
+
+    /// <summary>
+    /// Whether a walk over every class of <paramref name="type"/>'s assembly passes the type over
+    /// (<see cref="UndecodableIn"/>), and if so, the class it notes in its answer.
+    /// </summary>
+    public static bool PassedOver(ITypeDefinition type, out ITypeDefinition cause) =>
+        UndecodableIn(type.ParentModule).TryGetValue((TypeDefinitionHandle)type.MetadataToken, out cause);
 
     private static bool IsObject(ITypeDefinition type) => type.FullName == "System.Object";
 
@@ -563,4 +644,22 @@ public sealed record UnreadBase(string TypeName, IReadOnlyList<UnreadLibrary> Li
             : [];
         return new UnreadBase(ReferenceFormatter.FormatTypeName(baseType), libraries);
     }
+
+    /// <summary>
+    /// <paramref name="type"/>, a class of the assembly whose base types cannot be decoded
+    /// (<see cref="TypeWalker.UndecodableBase"/>), as a walk that passed it over names it.
+    /// </summary>
+    internal static UnreadBase Undecodable(ITypeDefinition type) =>
+        new(ReferenceFormatter.FormatTypeName(type), [UnreadLibrary.Undecodable]);
+
+    /// <summary>
+    /// The line an answer ends with for the classes a walk over every class of the assembly
+    /// passed over (<see cref="TypeWalker.UndecodableIn"/>), each with the classes derived from
+    /// it; null for none.
+    /// </summary>
+    internal static string PassedOverLine(IReadOnlyList<UnreadBase> passedOver) => passedOver.Count == 0
+        ? null
+        : $"Not checked: {string.Join(", ", passedOver.Select(unread => unread.TypeName))} and the classes derived from " +
+            $"{(passedOver.Count == 1 ? "it" : "them")}; " +
+            UnreadLibrary.Reason(passedOver.Select(unread => (unread.TypeName, unread.Libraries)));
 }

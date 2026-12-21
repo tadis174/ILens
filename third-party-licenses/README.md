@@ -19,6 +19,7 @@ structurally identical for licensing content):
 
 - `<source>-LICENSE` — vendored license text from the upstream repo
 - `<source>-NOTICE` — present only if upstream has one (Apache-2.0 §4(d))
+- `<source>-THIRD-PARTY-NOTICES.txt` — upstream's notices for code it took from others, where they are owed
 - `<source>-README.md` — provenance and refresh procedure for the vendored files (repo only; never shipped)
 
 The repo-root `third-party-licenses/` is the canonical source of truth. The publish
@@ -44,7 +45,7 @@ the parser depends on — do not break them when editing:
 - Each source is introduced by an `## ` H2 heading. Heading text is freeform.
 - Under each source, exactly these top-level bullets are recognized:
   - `` - License: `<filename>` (...) `` — backtick-wrapped LICENSE filename, parens optional
-  - `` - Notice: `<filename>` (...) `` — backtick-wrapped NOTICE filename if vendored
+  - `` - Notice: `<filename>` (...) `` — backtick-wrapped filename of a vendored NOTICE or THIRD-PARTY-NOTICES.txt
   - `- Source: <url>, <url>, ...` — comma-separated allowlist of NuGet `projectUrl` values
     that the gate accepts as belonging to this source. Any package whose nuspec declares a
     `projectUrl` not on any source's `Source:` line fails the NuGet metadata cross-check.

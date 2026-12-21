@@ -9,7 +9,7 @@ using ICSharpCode.Decompiler.TypeSystem.Implementation;
 namespace ILens;
 
 /// <summary>
-/// Resolves user-provided fully-qualified names to ILSpy type system symbols, and names a
+/// Resolves user-provided type and member names to ILSpy type system symbols, and names a
 /// type the assembly only references by the assembly it comes from, and one it forwards by the
 /// assembly it goes to.
 /// Searches declared members, then base types, then extension methods (methods only), and
@@ -297,7 +297,8 @@ public sealed class SymbolResolver
     }
 
     /// <summary>
-    /// Resolve a fully-qualified type name (e.g., "System.String"). A nested type takes
+    /// Resolve a fully-qualified type name (e.g., "System.String"), or one without its namespace
+    /// that one type bears ("String"), as <see cref="Lookup"/> reads a caller's name. A nested type takes
     /// either separator: "System.Environment.SpecialFolder", the form ILens prints, or
     /// "System.Environment+SpecialFolder", the form .NET reflection prints. A generic type is
     /// named with its arity in any form <see cref="ParsedTypeName"/> reads: "System.Func&lt;,&gt;"
@@ -309,7 +310,7 @@ public sealed class SymbolResolver
     /// </summary>
     public ITypeDefinition ResolveType(string typeName)
     {
-        var lookup = Lookup(typeName);
+        var lookup = Lookup(typeName, asked: true);
         if (lookup.Count > 1)
             throw AmbiguousType(typeName, lookup);
         return lookup.Defined.Count == 1 ? lookup.Defined[0] : throw NotDefined(typeName, lookup);
@@ -325,7 +326,7 @@ public sealed class SymbolResolver
     /// </summary>
     public (ITypeDefinition Definition, ExternalTypeName External) ResolveTypeOrExternal(string typeName)
     {
-        var lookup = Lookup(typeName);
+        var lookup = Lookup(typeName, asked: true);
         if (lookup.Count > 1)
             throw AmbiguousType(typeName, lookup);
         if (lookup.Defined.Count == 1)
@@ -336,11 +337,12 @@ public sealed class SymbolResolver
     /// <summary>
     /// The type <see cref="ResolveTypeOrExternal"/> finds for a name that means no type the
     /// assembly defines, or null where it means one or that method throws, for a lookup where
-    /// finding nothing is a result.
+    /// finding nothing is a result. <paramref name="asked"/> marks a name a caller gave, which
+    /// <see cref="Lookup"/> also reads without its namespace.
     /// </summary>
-    public ExternalTypeName TryResolveExternal(string typeName)
+    public ExternalTypeName TryResolveExternal(string typeName, bool asked = false)
     {
-        var lookup = Lookup(typeName);
+        var lookup = Lookup(typeName, asked);
         return lookup.Defined.Count == 0 ? ExternalNamed(typeName, lookup) : null;
     }
 
@@ -590,7 +592,7 @@ public sealed class SymbolResolver
     /// </summary>
     public ITypeDefinition TryResolveType(string typeName)
     {
-        var lookup = Lookup(typeName);
+        var lookup = Lookup(typeName, asked: true);
         if (lookup.Defined.Count == 0)
             return null;
         return lookup.Count == 1 ? lookup.Defined[0] : throw AmbiguousType(typeName, lookup);
@@ -631,11 +633,12 @@ public sealed class SymbolResolver
     /// the assembly's metadata records it: <paramref name="ComesFrom"/> holds the assemblies its
     /// reference rows name for those it does not forward, and <paramref name="ForwardsTo"/> the
     /// assemblies it forwards the others to, each as <c>Name, Version=…</c> and named once. Both
-    /// are empty where the name means a type the assembly defines.
+    /// are empty where the name means a type the assembly defines. <paramref name="asked"/> marks a
+    /// name a caller gave, which <see cref="Lookup"/> also reads without its namespace.
     /// </summary>
-    public (IReadOnlyList<string> ComesFrom, IReadOnlyList<string> ForwardsTo) WhereNamed(string typeName)
+    public (IReadOnlyList<string> ComesFrom, IReadOnlyList<string> ForwardsTo) WhereNamed(string typeName, bool asked = false)
     {
-        var lookup = Lookup(typeName);
+        var lookup = Lookup(typeName, asked);
         var forwards = _forwardedTypes.Value;
         var comesFrom = lookup.Referenced
             .Where(type => !forwards.ContainsKey(type.Name.ReflectionName))
@@ -709,13 +712,46 @@ public sealed class SymbolResolver
     /// generic namesake stays reachable as <c>NativePointerWrapper&lt;T&gt;</c>,
     /// <c>NativePointerWrapper&lt;&gt;</c> or <c>NativePointerWrapper`1</c>, where reading both
     /// at once would leave the class no name that does not also name the generic type.
+    /// <para>
+    /// With <paramref name="asked"/>, for a name a caller gave as a tool's type name, a name that
+    /// no type bears in any arity, as a full name, also means the types whose name without the
+    /// namespace it is (<see cref="WithoutNamespace"/>), so that a caller may leave the namespace
+    /// out where one type bears the name. A name under a namespace the type is not in finds
+    /// nothing this way and stays the error that names the type. The names the code itself reads,
+    /// such as the other build's types in compare or the classes a Harmony mod names as text, are
+    /// looked up as full names only, since a type of the name in another namespace is not the type
+    /// they name.
+    /// </para>
     /// </remarks>
-    private TypeLookup Lookup(string typeName)
+    private TypeLookup Lookup(string typeName, bool asked = false)
     {
         var parsed = ParsedTypeName.Parse(typeName);
-        return parsed?.AsWritten is { } asWritten && LookupReading(typeName, asWritten) is { Count: > 0 } bearing
+        var found = parsed?.AsWritten is { } asWritten && LookupReading(typeName, asWritten) is { Count: > 0 } bearing
             ? bearing
             : LookupReading(typeName, parsed);
+        if (!asked || parsed is null || found.Count > 0
+            || found.SameNameDefined.Count + found.SameNameReferenced.Count + found.SameNameForwarded.Count > 0)
+            return found;
+        return parsed.AsWritten is { } written && WithoutNamespace(written) is { Count: > 0 } outside
+            ? outside
+            : WithoutNamespace(parsed) is { Count: > 0 } plain ? plain : found;
+    }
+
+    /// <summary>
+    /// What <paramref name="parsed"/> finds as a name without its namespace: the types the
+    /// assembly defines, references and forwards whose classes, from the outermost to the type
+    /// itself, are the name's segments, in any namespace, chosen by arity as
+    /// <see cref="LookupReading"/> chooses among the types of a full name. A type nested in a
+    /// class is found with that class written before it, as in <c>Outer.Inner</c>.
+    /// </summary>
+    private TypeLookup WithoutNamespace(ParsedTypeName parsed)
+    {
+        var candidates = OwnNamed(parsed)
+            .Where(candidate => candidate.Name.NestingLevel + 1 == parsed.Segments.Count && EndsName(parsed, candidate.Name))
+            .Select(candidate => candidate.Type)
+            .ToList();
+        return Matching(parsed, [.. candidates.OfType<ITypeDefinition>()], [.. candidates.OfType<ReferencedType>()],
+            [.. candidates.OfType<ForwardedType>()]);
     }
 
     /// <summary>
@@ -739,7 +775,17 @@ public sealed class SymbolResolver
         if (parsed == null)
             return new TypeLookup(null, sameNameDefined, sameNameReferenced, sameNameForwarded,
                 sameNameDefined, sameNameReferenced, sameNameForwarded);
+        return Matching(parsed, sameNameDefined, sameNameReferenced, sameNameForwarded);
+    }
 
+    /// <summary>
+    /// The lookup of <paramref name="parsed"/> among the types that bear its name apart from
+    /// arity: those whose arity the name allows, and of several those without type parameters
+    /// wherever the name states none, where exactly one is such.
+    /// </summary>
+    private static TypeLookup Matching(ParsedTypeName parsed, List<ITypeDefinition> sameNameDefined,
+        List<ReferencedType> sameNameReferenced, List<ForwardedType> sameNameForwarded)
+    {
         var matchesDefined = Agreeing(sameNameDefined, t => t.FullTypeName);
         var matchesReferenced = Agreeing(sameNameReferenced, r => r.Name);
         var matchesForwarded = Agreeing(sameNameForwarded, f => f.Name);
@@ -2238,7 +2284,7 @@ public sealed class SymbolResolver
         if (KeywordTypes.TryGetValue(text, out var code))
             return typeSystem.FindType(code);
 
-        var lookup = Lookup(text);
+        var lookup = Lookup(text, asked: true);
         if (lookup.Count > 1)
             throw AmbiguousType(text, lookup);
         IType generic;

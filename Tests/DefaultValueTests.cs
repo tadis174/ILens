@@ -233,9 +233,9 @@ public sealed class DefaultValueTests
             text);
     }
 
-    // A default that changes, comes or goes changes the declaration, while Pick's default and the
-    // constant Usual name the same member of Pace after its members were numbered anew, which
-    // shows at Pace alone.
+    // A default that changes, comes or goes changes the declaration. Pick's default and the
+    // constant Usual name the same member of Pace after its members were numbered anew, and count
+    // as changed, since the number they store changed and the compiler copies it into every use.
     [Fact]
     public async Task Compare_ChangedTypes_ListsATypeWhoseDefaultsChanged()
     {
@@ -244,8 +244,9 @@ public sealed class DefaultValueTests
         Assert.Equal(
             new[]
             {
-                "2 changed types:",
+                "3 changed types:",
                 $"~ {Shifted}.Pace [members,values]",
+                $"~ {Shifted}.Picks [values]",
                 $"~ {Shifted}.Valves [declarations]",
             },
             text.Split('\n'));
@@ -253,14 +254,18 @@ public sealed class DefaultValueTests
 
     [Theory]
     [InlineData("Valves",
-        $"7 member changes in {Shifted}.Valves:\n" +
+        $"8 member changes in {Shifted}.Valves:\n" +
         "~ public Valves(int size = 1) → public Valves(int size = 2)\n" +
         "~ public void Gain(int width) → public void Gain(int width = 1)\n" +
         "~ public int Item[int row, int column = 0] { get; } → public int Item[int row, int column = 1] { get; }\n" +
         "~ public void Lose(int width = 1) → public void Lose(int width)\n" +
         "~ public void Name(string name = \"before\") → public void Name(string name = \"after\")\n" +
         "~ public void Open(int width = 5) → public void Open(int width = 6)\n" +
-        "~ public void Pay(decimal amount = 1.5m) → public void Pay(decimal amount = 2.5m)")]
+        "~ public void Pay(decimal amount = 1.5m) → public void Pay(decimal amount = 2.5m)\n" +
+        "~ public void Pick(Pace pace = Pace.Slow) → public void Pick(Pace pace = Pace.Slow) (pace stored 1 → 2)")]
+    [InlineData("Picks",
+        $"1 member change in {Shifted}.Picks:\n" +
+        "~ public const Pace Usual = Pace.Slow → Pace.Slow (stored 1 → 2)")]
     [InlineData("Pace",
         $"3 member changes in {Shifted}.Pace:\n" +
         "+ public const Pace Crawl = 1\n" +
@@ -274,14 +279,17 @@ public sealed class DefaultValueTests
         Assert.Equal(expected, text);
     }
 
-    // The line in the member list's form stands before the verdict where the default changed, and
-    // a default or a constant that names the same member of the renumbered enum reads alike.
+    // The line in the member list's form stands before the verdict where the default changed. A
+    // default or a constant that names the same member of the renumbered enum reads alike, so the
+    // numbers it stores stand beside it.
     [Theory]
     [InlineData("Valves", "Open",
         "// public void Open(int width = 5) → public void Open(int width = 6)\n" +
         $"// {Shifted}.Valves.Open(int) → void — bodies are identical in both assemblies.")]
-    [InlineData("Valves", "Pick", $"// {Shifted}.Valves.Pick(Pace) → void — bodies are identical in both assemblies.")]
-    [InlineData("Picks", "Usual", $"// {Shifted}.Picks.Usual — Pace.Slow in both assemblies.")]
+    [InlineData("Valves", "Pick",
+        "// public void Pick(Pace pace = Pace.Slow) → public void Pick(Pace pace = Pace.Slow) (pace stored 1 → 2)\n" +
+        $"// {Shifted}.Valves.Pick(Pace) → void — bodies are identical in both assemblies.")]
+    [InlineData("Picks", "Usual", $"// {Shifted}.Picks.Usual — Pace.Slow in A, Pace.Slow in B (stored 1 → 2).")]
     public async Task Compare_OneMember_SaysWhetherItsDefaultChanged(string typeName, string memberName, string expected)
     {
         string text = await CallToolText(_shared.Client, "compare", Builds(new()

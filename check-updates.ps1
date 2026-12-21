@@ -16,7 +16,12 @@
 # version it was last read or measured in, and the case to measure it on. Each
 # is listed with its file and line; one read in another version than Core
 # references is marked to be measured again. A workaround whose behavior is gone
-# goes, and a remark whose behavior changed is brought in line.
+# goes, and a remark whose behavior changed is brought in line. Before it goes,
+# it is measured on each type system it serves, ILens's own and the decompiler's,
+# since a test that covers one does not show the other. A place that stays
+# whatever the library does carries no such remark, such as a pass of ILens's
+# own that answers more or faster than the library's analyzer, and neither does
+# a remark that only says why ILens does not take a library's route.
 #
 # Exit codes: 0 = nothing to decide, 1 = a newer version that no hold covers or
 # a remark to measure again, 2 = an error, such as a failed restore.

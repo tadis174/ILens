@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.Reflection.Metadata;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using ICSharpCode.Decompiler.TypeSystem;
 
 namespace ILens;
@@ -22,7 +25,12 @@ namespace ILens;
 /// identically even when the metadata tokens around it shift on rebuild, and
 /// <see cref="GeneratedNameNormalizer"/> neutralizes the numbers the compiler gives generated
 /// names by position. So a change inside a lambda shows as a change of the method it is
-/// written in, and a method added before another does not make the other show as changed.
+/// written in, and a method added before another does not make the other show as changed. The
+/// assembly the disassembly names before a referenced type, as in <c>[mscorlib]System.String</c>,
+/// is left out (<see cref="WithoutScopes"/>), so that code whose types moved to another library,
+/// as a game moving from Unity's modules to its own stubs, reads as unchanged. The
+/// codes C++/CLI names its anonymous namespaces with are paired between the builds and set
+/// aside in the keys, declarations and code read side by side (see <see cref="AnonymousNamespaces"/>).
 /// </summary>
 /// <remarks>
 /// A generated method that no method's unit reaches is not compared at all. Measured on
@@ -56,7 +64,32 @@ public sealed class AssemblyComparer
         A = a;
         B = b;
         _includeCompilerGenerated = includeCompilerGenerated;
+        _codes = new Lazy<AnonymousNamespaces>(() => AnonymousNamespaces.Pair(
+            GlobalTypeOf(A), GlobalTypeOf(B), member => BuildMatchKey(member)));
     }
+
+    /// <summary>
+    /// The codes of C++/CLI's anonymous namespaces, paired between the two builds
+    /// (<see cref="AnonymousNamespaces"/>), which the comparison sets aside.
+    /// </summary>
+    private readonly Lazy<AnonymousNamespaces> _codes;
+
+    /// <summary>
+    /// <paramref name="text"/>, read in build A or, with <paramref name="inB"/>, in build B, with the
+    /// codes of anonymous namespaces the two builds pair written alike
+    /// (<see cref="AnonymousNamespaces.Label"/>), as the comparison reads the two builds side by side.
+    /// </summary>
+    public string Labeled(string text, bool inB) => _codes.Value.Label(text, inB);
+
+    /// <summary>
+    /// <paramref name="name"/>, a member's name as a caller wrote it with either build's code of an
+    /// anonymous namespace, as build A or, with <paramref name="inB"/>, build B names the member
+    /// (<see cref="AnonymousNamespaces.NameIn"/>).
+    /// </summary>
+    public string NameIn(string name, bool inB) => _codes.Value.NameIn(name, inB);
+
+    private static ITypeDefinition GlobalTypeOf(AssemblyHost host) =>
+        host.TypeSystem.MainModule.TypeDefinitions.FirstOrDefault(CompilerGeneratedFilter.IsGlobalType);
 
     /// <summary>
     /// Whether bodies are compared: not where A or B is a reference assembly
@@ -94,14 +127,112 @@ public sealed class AssemblyComparer
         Bodies = 4,
         Values = 8,
         Declarations = 16,
+        /// <summary>
+        /// Bodies whose IL differs while their C# reads alike, as when another compiler rebuilt
+        /// the code. A type carries it only where every body that changed reads alike, so that it
+        /// never stands beside <see cref="Bodies"/>.
+        /// </summary>
+        Il = 32,
     }
 
     /// <summary>
     /// One type that differs. For a type only one assembly defines, <paramref name="Elsewhere"/>
     /// says where the other assembly's metadata says it lies, null where it names no assembly.
+    /// <paramref name="InA"/> and <paramref name="InB"/> are the type's two builds where both
+    /// define it, which <see cref="JudgeCSharp"/> reads in C#.
     /// </summary>
     public sealed record TypeChange(string TypeName, TypePresence Presence, ChangeKinds Kinds,
-        SymbolResolver.Elsewhere Elsewhere = null);
+        SymbolResolver.Elsewhere Elsewhere = null, ITypeDefinition InA = null, ITypeDefinition InB = null)
+    {
+        /// <summary>
+        /// What <see cref="JudgeCSharp"/> read of the type's changed bodies; null where it was not
+        /// asked, as for a type the list does not show.
+        /// </summary>
+        public CSharpReading Reading { get; init; }
+    }
+
+    /// <summary>
+    /// <paramref name="change"/> with <see cref="ChangeKinds.Il"/> in place of
+    /// <see cref="ChangeKinds.Bodies"/> where every body whose IL differs reads alike in C#
+    /// (<see cref="Read"/>), and as it stands otherwise, with what was read. The type list asks it
+    /// only of the types it shows, since it decompiles each body in both builds: over the 1,945
+    /// types of a game's main assembly whose bodies alone changed it took 15 s beside the 6 s of
+    /// the IL. The bodies are gathered here, so that the type list's walk stops at a type's first
+    /// changed body.
+    /// </summary>
+    public TypeChange JudgeCSharp(TypeChange change)
+    {
+        if ((change.Kinds & ChangeKinds.Bodies) == 0 || change.InA is null || change.InB is null)
+            return change;
+        var (aMembers, bMembers) = (MembersByKey(change.InA, inB: false), MembersByKey(change.InB, inB: true));
+        var bodies = aMembers.Keys.Where(bMembers.ContainsKey).OrderBy(key => key, StringComparer.Ordinal)
+            .SelectMany(key => ChangedBodies(aMembers[key].Symbol, bMembers[key].Symbol));
+        var reading = Read(bodies, stopAtChange: true);
+        return reading.Complete && reading.Differ.Count == 0
+            ? change with { Kinds = change.Kinds & ~ChangeKinds.Bodies | ChangeKinds.Il, Reading = reading }
+            : change with { Reading = reading };
+    }
+
+    /// <summary>
+    /// What reading changed bodies in C# found (<see cref="Read"/>): the names of those that read
+    /// alike and of those that do not; the libraries ILens could not load that the bodies of A,
+    /// and those of B, use whose C# differs; whether such a body differs only where a build did not
+    /// load a library (<see cref="Doubtful"/>); and whether every body was read before the call's
+    /// time ran out.
+    /// </summary>
+    public sealed record CSharpReading(IReadOnlyList<string> Alike, IReadOnlyList<string> Differ,
+        IReadOnlyList<string> NotLoadedA, IReadOnlyList<string> NotLoadedB, bool Changed, bool Complete)
+    {
+        /// <summary>
+        /// Whether every body whose C# differs does so where a build did not load a library it
+        /// uses, so that the decompiler's unknown types may be all of the difference.
+        /// </summary>
+        public bool Doubtful => Complete && !Changed && Differ.Count > 0;
+    }
+
+    /// <summary>
+    /// Reads <paramref name="bodies"/> in C# until <see cref="Deadline"/>. A body only one build
+    /// has, or one whose C# differs while both builds loaded every library it uses, is a change of
+    /// the code; with <paramref name="stopAtChange"/> the reading stops at the first, since one
+    /// decides a type's mark. A body whose C# differs where a build did not load a library it uses
+    /// decides nothing, so the reading goes on and keeps the libraries for the answer to name.
+    /// </summary>
+    public CSharpReading Read(IEnumerable<ChangedBody> bodies, bool stopAtChange)
+    {
+        var (alike, differ, inA, inB) = (new List<string>(), new List<string>(), new List<string>(), new List<string>());
+        var changed = false;
+        foreach (var body in bodies)
+        {
+            if (System.Diagnostics.Stopwatch.GetTimestamp() >= Deadline)
+                return new(alike, differ, inA, inB, changed, Complete: false);
+            if (body.A is not null && body.B is not null && ReadAlike(body.A, body.B))
+            {
+                alike.Add(body.Name);
+                continue;
+            }
+            differ.Add(body.Name);
+            // A body only one build has is a change whatever its code uses.
+            IReadOnlyList<string> a = [], b = [];
+            if (body.A is not null && body.B is not null)
+                (a, b) = (NotLoadedBy(A, body.A), NotLoadedBy(B, body.B));
+            if (a.Count == 0 && b.Count == 0)
+            {
+                changed = true;
+                if (stopAtChange)
+                    break;
+                continue;
+            }
+            inA.AddRange(a.Except(inA));
+            inB.AddRange(b.Except(inB));
+        }
+        return new(alike, differ, inA, inB, changed, Complete: true);
+    }
+
+    /// <summary>
+    /// The <see cref="System.Diagnostics.Stopwatch"/> timestamp at which reading changed bodies in C#
+    /// stops (<see cref="Read"/>), the end of the time a call may spend decompiling; none by default.
+    /// </summary>
+    public long Deadline { get; init; } = long.MaxValue;
 
     public enum MemberChangeKind { Added, Removed, BodyChanged, ValueChanged, DeclarationChanged }
 
@@ -109,14 +240,21 @@ public sealed class AssemblyComparer
     /// One member's change. <paramref name="Signature"/> holds both declarations, A's and B's,
     /// for a member whose declaration changed. <paramref name="Bodies"/> names the bodies that
     /// differ for a member both assemblies have: a method's own, or a property's or event's
-    /// accessors.
+    /// accessors. <paramref name="Changed"/> holds those bodies with the method of each build, for
+    /// <see cref="Read"/>; <see cref="IlBodies"/> names those among them whose C# reads alike, once
+    /// they were read.
     /// </summary>
     public sealed record MemberChange(
         SymbolCategory Category,
         string Name,
         string Signature,
         MemberChangeKind Kind,
-        IReadOnlyList<string> Bodies = null);
+        IReadOnlyList<string> Bodies = null,
+        IReadOnlyList<ChangedBody> Changed = null)
+    {
+        /// <summary>The bodies whose C# reads alike, once read; none before.</summary>
+        public IReadOnlyList<string> IlBodies { get; init; } = [];
+    }
 
     /// <summary>
     /// One type's changes: its member changes and, for a type both assemblies define whose
@@ -171,7 +309,8 @@ public sealed class AssemblyComparer
             var kinds = ClassifyChangedType(aTypes[key], bTypes[key]);
             if (kinds != ChangeKinds.None)
                 yield return new TypeChange(
-                    ReferenceFormatter.FormatTypeName(aTypes[key]), TypePresence.Changed, kinds);
+                    ReferenceFormatter.FormatTypeName(aTypes[key]), TypePresence.Changed, kinds,
+                    InA: aTypes[key], InB: bTypes[key]);
         }
     }
 
@@ -209,8 +348,8 @@ public sealed class AssemblyComparer
             return new TypeDiff(found, TypePresence.Removed, removed, B.Resolver.WhereElse(aType.FullTypeName));
         }
 
-        var aMembers = MembersByKey(aType);
-        var bMembers = MembersByKey(bType);
+        var aMembers = MembersByKey(aType, inB: false);
+        var bMembers = MembersByKey(bType, inB: true);
         // A line is told apart from every member of the type in both builds, listed or not.
         var line = LineAmong(aMembers.Values.Concat(bMembers.Values));
 
@@ -234,19 +373,25 @@ public sealed class AssemblyComparer
         foreach (var (aEntry, bEntry, changed) in matched)
         {
             var full = inFull(aEntry) || inFull(bEntry);
+            var bodies = changed.Select(body => body.Name).ToList();
 
             // A declaration that changed is written in full on both sides, a constant's with its
             // value, so the line also shows a value that changed with it.
             if (DeclarationsDiffer(aEntry, bEntry))
                 changes.Add(new MemberChange(aEntry.Category, aEntry.Symbol.Name,
-                    $"{Text(aEntry, full, line)} → {Text(bEntry, full, line)}", MemberChangeKind.DeclarationChanged, changed));
+                    $"{Text(aEntry, full, line)} → {Text(bEntry, full, line)}" +
+                    (aEntry.Symbol is IField aField && bEntry.Symbol is IField bField
+                        ? StoredNote(aField, bField)
+                        : StoredNote((IMember)aEntry.Symbol, (IMember)bEntry.Symbol)),
+                    MemberChangeKind.DeclarationChanged, bodies, changed));
             else if (ValueDiffers(aEntry.Symbol, bEntry.Symbol))
                 changes.Add(new MemberChange(aEntry.Category, aEntry.Symbol.Name,
-                    SignatureFormatter.FormatConstantChange((IField)aEntry.Symbol, (IField)bEntry.Symbol, full),
+                    SignatureFormatter.FormatConstantChange((IField)aEntry.Symbol, (IField)bEntry.Symbol, full)
+                        + StoredNote((IField)aEntry.Symbol, (IField)bEntry.Symbol),
                     MemberChangeKind.ValueChanged));
             else
                 changes.Add(new MemberChange(aEntry.Category, aEntry.Symbol.Name, Text(aEntry, full, line),
-                    MemberChangeKind.BodyChanged, changed));
+                    MemberChangeKind.BodyChanged, bodies, changed));
         }
 
         var declaration = TypeMetadataSignature(aType) != TypeMetadataSignature(bType)
@@ -260,13 +405,25 @@ public sealed class AssemblyComparer
     /// full where they read alike that way or where a name in them stands for two different
     /// types (<see cref="ReferenceFormatter.Sides{T}"/>), as when a base class gave way to a class
     /// of the same name in another namespace, alone or beside another change. Null where they read
-    /// alike in full as well, which leaves nothing to show.
+    /// alike in full as well, which leaves nothing to show. A build whose type's base types cannot
+    /// all be decoded (<see cref="TypeWalker.UndecodableBase"/>) has no declaration to write, so its
+    /// side names the type and says so, as its metadata reads such a base type as unknown.
     /// </summary>
     private static string DeclarationChange(ITypeDefinition a, ITypeDefinition b)
     {
+        var (aCause, bCause) = (TypeWalker.UndecodableBase(a), TypeWalker.UndecodableBase(b));
+        if (aCause is not null || bCause is not null)
+            return $"{Undecoded(a, aCause)} → {Undecoded(b, bCause)}";
+
         var (aLine, bLine) = ReferenceFormatter.Sides(a, b,
             type => SignatureFormatter.FormatTypeDeclaration(type), type => SignatureFormatter.FormatTypeDeclaration(type, full: true));
         return aLine == bLine ? null : $"{aLine} → {bLine}";
+
+        static string Undecoded(ITypeDefinition type, ITypeDefinition cause) =>
+            cause is null ? SignatureFormatter.FormatTypeDeclaration(type, full: true)
+            : cause.Equals(type) ? $"{ReferenceFormatter.FormatTypeName(type)}, whose base types cannot be decoded"
+            : $"{ReferenceFormatter.FormatTypeName(type)}, derived from {ReferenceFormatter.FormatTypeName(cause)}, " +
+                "whose base types cannot be decoded";
     }
 
     /// <summary>
@@ -347,7 +504,10 @@ public sealed class AssemblyComparer
     {
         if (TryResolveTypePair(typeName) is not (null, null))
             return null;
-        var (externalA, externalB) = (A.Resolver.TryResolveExternal(typeName), B.Resolver.TryResolveExternal(typeName));
+        var (externalA, externalB) = (A.Resolver.TryResolveExternal(typeName, asked: true), B.Resolver.TryResolveExternal(typeName, asked: true));
+        // A name without its namespace can find another type in each build.
+        if (externalA is not null && externalB is not null && externalA.Display != externalB.Display)
+            throw TwoTypes(typeName, externalA.Display, externalB.Display);
         var (a, b) = (Find(A, externalA), Find(B, externalB));
         if (a is null && b is null)
             return null;
@@ -383,6 +543,8 @@ public sealed class AssemblyComparer
         if (!A.Resolver.NamesArray(typeName) && !B.Resolver.NamesArray(typeName))
             return null;
         var (arrayA, arrayB) = (A.Resolver.ReadArray(typeName, missingIsNull: true), B.Resolver.ReadArray(typeName, missingIsNull: true));
+        if (arrayA is not null && arrayB is not null && arrayA.Display != arrayB.Display)
+            throw TwoTypes(typeName, arrayA.Display, arrayB.Display);
         // Neither build has every type the array names: the first build's error says which it lacks.
         if (arrayA is null && arrayB is null)
             _ = A.Resolver.ReadArray(typeName) ?? B.Resolver.ReadArray(typeName);
@@ -433,7 +595,7 @@ public sealed class AssemblyComparer
         TypeWalker.IsExtension(method) && TypeWalker.NamesTypeParameter(TypeWalker.ExtendedType(method))
         && method.DeclaringTypeDefinition is { } declaring
         && host.TypeSystem.MainModule.GetTypeDefinition(declaring.FullTypeName) is { } counterpart
-            ? counterpart.DeclaredMethods().FirstOrDefault(candidate => AreOneMember(method, candidate))
+            ? counterpart.DeclaredMethods().FirstOrDefault(candidate => AreOneMemberAsWritten(method, candidate))
             : null;
 
     /// <summary>
@@ -476,8 +638,7 @@ public sealed class AssemblyComparer
             var aType = A.Resolver.TryResolveType(typeName);
             var bType = B.Resolver.TryResolveType(typeName);
             if (aType != null && bType != null && aType.ReflectionName != bType.ReflectionName)
-                throw new ArgumentException($"Type name '{typeName}' matches {ReferenceFormatter.FormatTypeName(aType)} " +
-                    $"in A and {ReferenceFormatter.FormatTypeName(bType)} in B. Name one as listed.");
+                throw TwoTypes(typeName, ReferenceFormatter.FormatTypeName(aType), ReferenceFormatter.FormatTypeName(bType));
             found = aType ?? bType;
         }
         return found == null ? (null, null) : (Named(A, found), Named(B, found));
@@ -485,6 +646,10 @@ public sealed class AssemblyComparer
         static ITypeDefinition Named(AssemblyHost host, ITypeDefinition type) =>
             host.TypeSystem.MainModule.GetTypeDefinition(type.FullTypeName);
     }
+
+    /// <summary>The error for a type name that finds one type in A and another in B.</summary>
+    private static ArgumentException TwoTypes(string typeName, string inA, string inB) =>
+        new($"Type name '{typeName}' matches {inA} in A and {inB} in B. Name one as listed.");
 
     /// <summary>
     /// Find a method on the type in each assembly, matched by the same
@@ -509,12 +674,13 @@ public sealed class AssemblyComparer
     /// generic type of that name.
     /// </remarks>
     public (MethodSide A, MethodSide B) ResolveMethodPair(ITypeDefinition aType, ITypeDefinition bType,
-        string methodName, SymbolResolver.MethodHint hint)
+        string name, SymbolResolver.MethodHint hint)
     {
         return (Side(A, aType, bType), Side(B, bType, aType));
 
         MethodSide Side(AssemblyHost host, ITypeDefinition type, ITypeDefinition other)
         {
+            var methodName = NameIn(name, inB: host == B);
             if (type is null)
                 return MethodSide.Through(other is not null
                     && host.Resolver.TryResolveExternal(other.ReflectionName) is { } external
@@ -547,14 +713,15 @@ public sealed class AssemblyComparer
     {
         // Only a name that a class of either walk declares as a field can find a constant. Any other
         // name is left to the caller's lookup of a method, with that lookup's answers and errors.
-        if (!(aType is not null && A.Resolver.HasField(aType, memberName))
-            && !(bType is not null && B.Resolver.HasField(bType, memberName)))
+        var (aName, bName) = (NameIn(memberName, inB: false), NameIn(memberName, inB: true));
+        if (!(aType is not null && A.Resolver.HasField(aType, aName))
+            && !(bType is not null && B.Resolver.HasField(bType, bName)))
             return null;
 
         IReadOnlyList<(ISymbol Symbol, SymbolResolver.MemberOrigin Origin, SymbolCategory Category)> a =
-            aType is null ? [] : A.Resolver.FindNearestMembers(aType, memberName);
+            aType is null ? [] : A.Resolver.FindNearestMembers(aType, aName);
         IReadOnlyList<(ISymbol Symbol, SymbolResolver.MemberOrigin Origin, SymbolCategory Category)> b =
-            bType is null ? [] : B.Resolver.FindNearestMembers(bType, memberName);
+            bType is null ? [] : B.Resolver.FindNearestMembers(bType, bName);
         if ((a.Count == 0 && b.Count == 0) || !IsOwnConstant(A, a) || !IsOwnConstant(B, b))
             return null;
         return (Side(aType, a), Side(bType, b));
@@ -602,7 +769,7 @@ public sealed class AssemblyComparer
             if (side.Method is not null)
                 return new MemberSide(side.Type, side.Method, side.Origin, side.Namesakes, side.NotChecked);
             if (side.Type is null
-                || host.Resolver.FindNearestMembers(side.Type, memberName, explainAbsence: false)
+                || host.Resolver.FindNearestMembers(side.Type, NameIn(memberName, inB: host == B), explainAbsence: false)
                     is not [(IMember member, var origin, _)]
                 || host.Resolver.IsExternal(member))
                 return null;
@@ -629,9 +796,18 @@ public sealed class AssemblyComparer
     /// declared by the same type, with the same <see cref="BuildMatchKey"/>. A name can find two
     /// that are not, such as a method whose return type changed, a constant whose type changed, or
     /// a member that moved to a base class or gave way to an extension method or an explicit
-    /// implementation.
+    /// implementation. The codes of anonymous namespaces the two builds pair are set aside
+    /// (<see cref="AnonymousNamespaces"/>), as <see cref="CompareType"/> sets them aside.
     /// </summary>
-    public static bool AreOneMember(IMember a, IMember b) =>
+    public bool AreOneMember(IMember a, IMember b) =>
+        a.DeclaringTypeDefinition?.ReflectionName == b.DeclaringTypeDefinition?.ReflectionName
+        && Labeled(BuildMatchKey(a), inB: false) == Labeled(BuildMatchKey(b), inB: true);
+
+    /// <summary>
+    /// <see cref="AreOneMember"/> with the names as each build writes them, for two members whose
+    /// names carry no code of an anonymous namespace, such as two extension methods.
+    /// </summary>
+    private static bool AreOneMemberAsWritten(IMember a, IMember b) =>
         a.DeclaringTypeDefinition?.ReflectionName == b.DeclaringTypeDefinition?.ReflectionName
         && BuildMatchKey(a) == BuildMatchKey(b);
 
@@ -642,36 +818,63 @@ public sealed class AssemblyComparer
     /// parameters, or a property's accessors. A constant's value is left out, since a value that
     /// changed alone has a line of its own. The lines are compared in full: the conditions are no
     /// part of the match key, so a condition whose type gave way to a class of the same name in
-    /// another namespace changes the full line alone.
+    /// another namespace changes the full line alone. <paramref name="a"/> is a member of A and
+    /// <paramref name="b"/> one of B, and the codes of anonymous namespaces the builds pair are set
+    /// aside (<see cref="AnonymousNamespaces"/>).
     /// </summary>
-    public static bool DeclarationsDiffer(IMember a, IMember b) =>
-        DeclarationsDiffer(SignatureFormatter.FormatDeclaration(a), SignatureFormatter.FormatDeclaration(b), a, b);
-
-    private static bool DeclarationsDiffer(MemberEntry a, MemberEntry b) =>
-        DeclarationsDiffer(a.Declaration, b.Declaration, (IMember)a.Symbol, (IMember)b.Symbol);
-
-    private static bool DeclarationsDiffer(string aDeclaration, string bDeclaration, IMember a, IMember b) =>
-        aDeclaration != bDeclaration || DefaultsDiffer(a, b);
+    public bool DeclarationsDiffer(IMember a, IMember b) =>
+        DeclarationsDiffer(Labeled(SignatureFormatter.FormatDeclaration(a), inB: false),
+            Labeled(SignatureFormatter.FormatDeclaration(b), inB: true), a, b);
 
     /// <summary>
-    /// Whether a parameter of <paramref name="a"/> and the parameter at its place in
-    /// <paramref name="b"/> take different defaults: a default in one of them alone, or values
-    /// that are not the same (<see cref="SameValue"/>) and that read otherwise as the declarations
-    /// write them, as two constants' values differ (<see cref="ValuesDiffer"/>). So a value of an
-    /// enum that one build names in a library ILens did not find, written there as its number with
-    /// the enum's name, is the same as the member's name the other build writes for that number.
+    /// <see cref="DeclarationsDiffer(IMember, IMember)"/> for <paramref name="a"/>, a member of A,
+    /// and <paramref name="b"/>, a member of B, with the codes of anonymous namespaces the builds
+    /// pair set aside.
     /// </summary>
-    private static bool DefaultsDiffer(IMember a, IMember b) =>
-        a is IParameterizedMember aMember && b is IParameterizedMember bMember
-        && aMember.Parameters.Zip(bMember.Parameters).Any(pair => DefaultDiffers(pair.First, pair.Second));
+    private bool DeclarationsDiffer(MemberEntry a, MemberEntry b) =>
+        DeclarationsDiffer(Labeled(a.Declaration, inB: false), Labeled(b.Declaration, inB: true),
+            (IMember)a.Symbol, (IMember)b.Symbol);
 
-    private static bool DefaultDiffers(IParameter a, IParameter b)
+    private static bool DeclarationsDiffer(string aDeclaration, string bDeclaration, IMember a, IMember b) =>
+        aDeclaration != bDeclaration || DefaultsText(a) != DefaultsText(b);
+
+    /// <summary>
+    /// The defaults of <paramref name="member"/>'s parameters as the comparison reads them: each
+    /// as its stored value (<see cref="ValueText"/>), or a dash for a parameter without one. The
+    /// text is compared as it stands, so that a type's digest (<see cref="Digest"/>) changes
+    /// exactly where the comparison sees a change.
+    /// </summary>
+    private static string DefaultsText(IMember member) =>
+        member is IParameterizedMember parameterized
+            ? string.Join("\n", parameterized.Parameters.Select(parameter => SignatureFormatter.TakesDefault(parameter)
+                ? "= " + ValueText(parameter.GetConstantValue())
+                : "-"))
+            : "";
+
+    /// <summary>
+    /// A constant's or a default's stored value as the comparison reads it, never as a declaration
+    /// writes it: a declaration names an enum's member only where it finds the enum, so a library
+    /// that is not found beside the assembly would turn <c>TextureFormat.ARGB32</c> into
+    /// <c>(TextureFormat)5</c> and the value would read as changed. A whole number is written as
+    /// its number whatever its integral type, as an enum's members are after its underlying type
+    /// changed, which the enum's metadata shows; a floating-point number exactly, -0 as 0, and a
+    /// decimal without trailing zeros, so that values <c>Equals</c> holds alike read alike. An
+    /// enum's member numbered anew is a changed value in each constant and default that holds it,
+    /// since the compiler copies the number into every use.
+    /// </summary>
+    private static string ValueText(object value) => value switch
     {
-        var takes = SignatureFormatter.TakesDefault(a);
-        return takes != SignatureFormatter.TakesDefault(b)
-            || (takes && !SameValue(a.GetConstantValue(), b.GetConstantValue())
-                && ConstantFormatter.DefaultOf(a, full: true) != ConstantFormatter.DefaultOf(b, full: true));
-    }
+        null => "null",
+        sbyte or byte or short or ushort or int or uint or long or ulong =>
+            "integer " + Convert.ToDecimal(value).ToString(CultureInfo.InvariantCulture),
+        float number => "float " + (number == 0 ? "0" : number.ToString("R", CultureInfo.InvariantCulture)),
+        double number => "double " + (number == 0 ? "0" : number.ToString("R", CultureInfo.InvariantCulture)),
+        decimal number => "decimal " + number.ToString("0.############################", CultureInfo.InvariantCulture),
+        string text => $"string {text.Length}:{text}",
+        bool flag => flag ? "true" : "false",
+        char character => "char " + (int)character,
+        _ => value.GetType().FullName + " " + Convert.ToString(value, CultureInfo.InvariantCulture),
+    };
 
     /// <summary>
     /// A member's two declarations where they differ, <c>A → B</c>, as list_members writes them,
@@ -685,8 +888,40 @@ public sealed class AssemblyComparer
         var (aLine, bLine) = ReferenceFormatter.Sides(a, b,
             member => SignatureFormatter.FormatMember(member), member => SignatureFormatter.FormatMember(member, full: true),
             TypesNamed);
-        return $"{aLine} → {bLine}";
+        return $"{aLine} → {bLine}{StoredNote(a, b)}";
     }
+
+    /// <summary>
+    /// The stored values of the defaults of <paramref name="a"/> and <paramref name="b"/> that
+    /// differ while their declarations write them alike, as a default that names an enum's member
+    /// numbered anew, such as <c> (pace stored 1 → 2)</c>, so that a line that reads alike on both
+    /// sides shows what changed; nothing where there is none.
+    /// </summary>
+    public static string StoredNote(IMember a, IMember b)
+    {
+        if (a is not IParameterizedMember aMember || b is not IParameterizedMember bMember)
+            return "";
+        var notes = aMember.Parameters.Zip(bMember.Parameters)
+            .Where(pair => SignatureFormatter.TakesDefault(pair.First) && SignatureFormatter.TakesDefault(pair.Second)
+                && ValueText(pair.First.GetConstantValue()) != ValueText(pair.Second.GetConstantValue())
+                && ConstantFormatter.DefaultOf(pair.First, full: true) == ConstantFormatter.DefaultOf(pair.Second, full: true))
+            .Select(pair => $"{pair.Second.Name} stored {Stored(pair.First.GetConstantValue())} → {Stored(pair.Second.GetConstantValue())}")
+            .ToList();
+        return notes.Count == 0 ? "" : $" ({string.Join("; ", notes)})";
+    }
+
+    /// <summary>
+    /// The stored values of the constants <paramref name="a"/> and <paramref name="b"/> where they
+    /// differ while their declarations write them alike, as a constant that names an enum's member
+    /// numbered anew: <c> (stored 1 → 2)</c>; nothing elsewhere.
+    /// </summary>
+    public static string StoredNote(IField a, IField b) =>
+        ValuesDiffer(a, b) && ConstantFormatter.ValueOf(a, full: true) == ConstantFormatter.ValueOf(b, full: true)
+            ? $" (stored {Stored(a.GetConstantValue())} → {Stored(b.GetConstantValue())})"
+            : "";
+
+    private static string Stored(object value) =>
+        value is IFormattable formattable ? formattable.ToString(null, CultureInfo.InvariantCulture) : value?.ToString() ?? "null";
 
     /// <summary>
     /// The text <see cref="ReferenceFormatter.Sides{T}"/> reads a member's declaration by for its
@@ -703,30 +938,12 @@ public sealed class AssemblyComparer
         a is IField { IsConst: true } aField && b is IField { IsConst: true } bField && ValuesDiffer(aField, bField);
 
     /// <summary>
-    /// Whether two constants hold different values: values that are not the same
-    /// (<see cref="SameValue"/>) and that read otherwise as their declarations write them
-    /// (<see cref="ConstantFormatter.ValueOf"/>). A constant of an enum type that names the same
-    /// member in both, after the enum's members were numbered anew, reads alike and counts as
-    /// unchanged, as a parameter's default does in a declaration; the new numbers show at the
-    /// enum's own members.
+    /// Whether two constants hold different values, read as stored (<see cref="ValueText"/>), so
+    /// that a type's digest (<see cref="Digest"/>) changes exactly where the comparison sees a
+    /// change.
     /// </summary>
     public static bool ValuesDiffer(IField a, IField b) =>
-        !SameValue(a.GetConstantValue(), b.GetConstantValue())
-        && ConstantFormatter.ValueOf(a, full: true) != ConstantFormatter.ValueOf(b, full: true);
-
-    /// <summary>
-    /// Whether two constant values are the same: equal, or the same number in two integral types,
-    /// as an enum's members are after its underlying type changed. That change shows in the enum's
-    /// metadata, which names the underlying type.
-    /// Floating-point values compare exactly, by <c>Equals</c>: through <c>decimal</c>, as
-    /// <c>CallSiteFinder.SameConstant</c> compares, two doubles that differ past their 15th
-    /// significant digit would read alike.
-    /// </summary>
-    public static bool SameValue(object a, object b) =>
-        Equals(a, b) || (IsIntegral(a) && IsIntegral(b) && Convert.ToDecimal(a) == Convert.ToDecimal(b));
-
-    private static bool IsIntegral(object value) =>
-        value is sbyte or byte or short or ushort or int or uint or long or ulong;
+        ValueText(a.GetConstantValue()) != ValueText(b.GetConstantValue());
 
     /// <summary>
     /// The error for a type neither assembly defines. It names the assembly the type comes from
@@ -744,7 +961,7 @@ public sealed class AssemblyComparer
         if (A.Resolver.NamesArray(typeName) || B.Resolver.NamesArray(typeName))
             return SymbolResolver.ArrayNotTaken(typeName);
         var sides = new[] { (Name: "A", Host: A), (Name: "B", Host: B) }
-            .Select(side => (side.Name, Where: side.Host.Resolver.WhereNamed(typeName)))
+            .Select(side => (side.Name, Where: side.Host.Resolver.WhereNamed(typeName, asked: true)))
             .ToList();
         var clauses = new List<string>();
         var comesFrom = sides.SelectMany(side => side.Where.ComesFrom).Distinct(StringComparer.Ordinal).ToList();
@@ -804,8 +1021,8 @@ public sealed class AssemblyComparer
         if (TypeMetadataSignature(a) != TypeMetadataSignature(b))
             kinds |= ChangeKinds.Metadata;
 
-        var aMembers = MembersByKey(a);
-        var bMembers = MembersByKey(b);
+        var aMembers = MembersByKey(a, inB: false);
+        var bMembers = MembersByKey(b, inB: true);
 
         if (aMembers.Keys.Except(bMembers.Keys).Any() ||
             bMembers.Keys.Except(aMembers.Keys).Any())
@@ -830,12 +1047,12 @@ public sealed class AssemblyComparer
     /// members lists, is compared as it stands. None where no body is compared
     /// (<see cref="ComparesBodies"/>).
     /// </summary>
-    private List<string> ChangedBodies(ISymbol a, ISymbol b)
+    private List<ChangedBody> ChangedBodies(ISymbol a, ISymbol b)
     {
         if (!ComparesBodies)
             return [];
         var generated = IsGenerated(a);
-        var changed = new List<string>();
+        var changed = new List<ChangedBody>();
         foreach (var (aBody, bBody) in BodiesOf(a).Zip(BodiesOf(b)))
         {
             if (aBody == null && bBody == null) continue;
@@ -843,9 +1060,53 @@ public sealed class AssemblyComparer
                 || (generated
                     ? GeneratedBodiesDiffer(aBody, bBody)
                     : !HaveEqualCode(aBody, bBody)))
-                changed.Add((aBody ?? bBody).Name);
+                changed.Add(new ChangedBody((aBody ?? bBody).Name, aBody, bBody));
         }
         return changed;
+    }
+
+    /// <summary>
+    /// A body that differs between A and B, named as <see cref="ChangedBodies"/> names it, with the
+    /// method of each build, null in a build that has no such accessor.
+    /// </summary>
+    public sealed record ChangedBody(string Name, IMethod A, IMethod B);
+
+    /// <summary>
+    /// Whether two methods, A's and B's, read alike in C#, as compare's view of a method shows
+    /// each (<see cref="CSharpOf"/>), the codes of anonymous namespaces the builds pair set aside.
+    /// The two builds have a decompiler each, so the two are decompiled at once; B's is waited for
+    /// in every case, so that nothing reads B's host after the call has let it go.
+    /// </summary>
+    private bool ReadAlike(IMethod a, IMethod b)
+    {
+        var bTask = Task.Run(() => Decoding.OrNull(() => CSharpOf(B, b)));
+        string aText;
+        try
+        {
+            aText = Decoding.OrNull(() => CSharpOf(A, a));
+        }
+        finally
+        {
+            ((IAsyncResult)bTask).AsyncWaitHandle.WaitOne();
+        }
+        var bText = bTask.GetAwaiter().GetResult();
+        // A body the decompiler cannot write, as in a class whose base types cannot be decoded,
+        // or one it wrote only as the line on its failure, does not read alike, however alike the
+        // two failed: the list keeps it as changed, and the method's view shows the error.
+        return aText is not null && bText is not null
+            && !DecompileFailures.HoldsFailure(aText) && !DecompileFailures.HoldsFailure(bText)
+            && Labeled(aText, inB: false) == Labeled(bText, inB: true);
+    }
+
+    /// <summary>
+    /// A method's C# as compare shows it: Burst's copy where there is one, since Burst turns the
+    /// method into a call to its wrapper, and the code the compiler generated for it that the
+    /// decompiler writes apart.
+    /// </summary>
+    public static string CSharpOf(AssemblyHost host, IMethod method)
+    {
+        var copy = BurstManagedCopyOf(host, method);
+        return host.DecompileMethod(copy ?? method) + host.CodeShownApart(method, shownInstead: copy);
     }
 
     /// <summary>
@@ -856,13 +1117,15 @@ public sealed class AssemblyComparer
     {
         NoteBreaks(a, [a], inA: true);
         NoteBreaks(b, [b], inA: false);
-        return A.DisassembleMethodBody(a) != B.DisassembleMethodBody(b);
+        return Labeled(WithoutScopes(A.DisassembleMethodBody(a)), inB: false)
+            != Labeled(WithoutScopes(B.DisassembleMethodBody(b)), inB: true);
     }
 
     /// <summary>
     /// Whether a method matched in A and in B has the same code in both: the same IL in its own
     /// body and in every method generated for it, once the numbers the compiler gives generated
-    /// names by position are set aside.
+    /// names by position, the assemblies named before referenced types and the codes of anonymous
+    /// namespaces the builds pair are set aside.
     /// </summary>
     public bool HaveEqualCode(IMethod a, IMethod b)
     {
@@ -870,10 +1133,139 @@ public sealed class AssemblyComparer
         var bUnit = B.MethodUnit(b);
         NoteBreaks(a, aUnit, inA: true);
         NoteBreaks(b, bUnit, inA: false);
-        var aText = UnitText(A, aUnit);
-        var bText = UnitText(B, bUnit);
+        var aText = Labeled(WithoutScopes(UnitText(A, aUnit)), inB: false);
+        var bText = Labeled(WithoutScopes(UnitText(B, bUnit)), inB: true);
         return aText == bText
             || GeneratedNameNormalizer.Normalize(aText) == GeneratedNameNormalizer.Normalize(bText);
+    }
+
+    /// <summary>
+    /// A string literal or a name in single quotes, kept whole as <see cref="GeneratedNameNormalizer"/>
+    /// keeps a literal, so that brackets a string or a name such as F#'s <c>'foo[a]bar'</c> holds
+    /// are no scope; then the scope the disassembly writes before a type another module defines:
+    /// an assembly's name, plain or in single quotes, or <c>.module</c> and a module's name, in
+    /// brackets right before the type's name. A local's index (<c>[0] int32</c>), an array's
+    /// brackets and a parameter's <c>[out]</c> stand before a space, a bracket or a comma, never
+    /// right before a name. A scope whose name is quoted, <c>['My Lib']</c>, begins with its
+    /// bracket, so the quoted name inside it is read as part of the scope.
+    /// </summary>
+    private static readonly Regex ScopeOutsideLiterals = new(
+        @"(?<literal>""(?:[^""\\\n]|\\.)*""|'(?:[^'\\\n]|\\.)*')" +
+        @"|\[(?:'(?:[^'\\\n]|\\.)*'|\.module [^\]\n]+|[^\[\]\s'""]+)\](?=[\w'<$@?])",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// <paramref name="text"/>, IL disassembly, without the assembly or module named before each
+    /// type another module defines, outside string literals: <c>[mscorlib]System.String</c> reads
+    /// <c>System.String</c>. Which library a type comes from is no part of the code that uses it,
+    /// and a build that takes its types from other libraries, as a game rebuilt against stubs of
+    /// its engine, otherwise reads as changed in nearly every method. Two libraries that define a
+    /// type of one full name read alike.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the disassembler writes a
+    /// type reference's scope as <c>[name]</c> right before the type's name, in
+    /// <c>InstructionOutputExtensions.WriteTo</c>. The case:
+    /// DigestTests.LibraryMove_ReadsAsUnchanged.
+    /// </remarks>
+    private static string WithoutScopes(string text) =>
+        text is null ? null
+            : ScopeOutsideLiterals.Replace(text, match => match.Groups["literal"].Success ? match.Value : "");
+
+    /// <summary>
+    /// The lines compare's C# view of two bodies begins with for each build whose code, that of
+    /// <paramref name="a"/> in A or <paramref name="b"/> in B with the code generated for it, uses a
+    /// library ILens could not load (<see cref="AssemblyHost.NotLoaded"/>), none where neither
+    /// does: the decompiler writes that library's types as unknown and its enum values as
+    /// numbers, so the two texts can differ where the code does not, as when a library of the
+    /// older build is gone.
+    /// </summary>
+    public string[] NotLoadedLines(IMethod a, IMethod b)
+    {
+        return new[] { Line(A, "A", a), Line(B, "B", b) }.OfType<string>().ToArray();
+
+        static string Line(AssemblyHost host, string build, IMethod method)
+        {
+            var notLoaded = NotLoadedBy(host, method);
+            return notLoaded.Count == 0 ? null
+                : $"Not checked: {build}'s C# where it uses {string.Join(" and ", notLoaded)}, which ILens could " +
+                    $"not load: the decompiler writes {(notLoaded.Count == 1 ? "its" : "their")} types as unknown, " +
+                    "so the two bodies can read differently where the code does not";
+        }
+    }
+
+    /// <summary>
+    /// The libraries ILens could not load that the code of <paramref name="method"/> of
+    /// <paramref name="host"/> uses, with the code generated for it and its own signature, which
+    /// the C# view writes as well (<see cref="AssemblyHost.NotLoaded"/>).
+    /// </summary>
+    private static IReadOnlyList<string> NotLoadedBy(AssemblyHost host, IMethod method)
+    {
+        if (method is null)
+            return [];
+        var text = host.DisassembleMethodHeader(method) + UnitText(host, host.MethodUnit(method));
+        return host.NotLoaded(ScopeOutsideLiterals.Matches(text)
+            .Where(match => !match.Groups["literal"].Success)
+            .Select(match => match.Value[1..^1].Trim('\''))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The number of the form <see cref="Digest"/> hashes, which an answer names beside the
+    /// digests. A digest stays comparable only with one of the same form: raise the number when
+    /// the text changes for a reason other than the type's code, as a new version of the
+    /// disassembler writing an instruction otherwise, which the pinned digests of
+    /// DigestTests.FormOne_DigestsStayAsPinned show.
+    /// </summary>
+    public const int DigestForm = 1;
+
+    /// <summary>
+    /// The SHA-256 of <paramref name="type"/> of <paramref name="host"/>, written <c>sha256:</c>
+    /// and 64 lowercase hexadecimal digits, taken over the text the comparison judges, built
+    /// without compiler-generated members as compare's default is: the type's metadata, and each
+    /// member by its match key with its declaration, its parameters' defaults, a constant's value
+    /// and the code of each of its bodies with the code generated for it, generated names
+    /// numbered and type scopes left out. So two builds give a type one digest exactly when the
+    /// comparison finds it unchanged, but for the codes of C++/CLI's anonymous namespaces, which
+    /// the comparison pairs between two builds and one build alone cannot. Each part is written
+    /// with its length, so that no two forms run together alike, and the text is hashed as UTF-16,
+    /// which keeps every character apart, a lone surrogate in a string constant included, where
+    /// UTF-8 would write each as U+FFFD. <paramref name="breaks"/> receives each member whose code
+    /// the text reads where it breaks off inside an instruction, named as the comparison names it,
+    /// with whether it is a method.
+    /// </summary>
+    public static string Digest(AssemblyHost host, ITypeDefinition type, IDictionary<string, bool> breaks)
+    {
+        var text = new StringBuilder();
+        void Part(string label, string value) =>
+            text.Append(label).Append(' ').Append(value.Length).Append('\n').Append(value).Append('\n');
+
+        Part("type", TypeMetadataSignature(type));
+        var broken = host.BodiesBreakingOff();
+        foreach (var (key, entry) in Keyed(EnumerateMembers(type, includeGenerated: false), key => key)
+                     .OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            var member = (IMember)entry.Symbol;
+            Part("member", key);
+            Part("declaration", entry.Declaration);
+            Part("defaults", DefaultsText(member));
+            if (member is IField { IsConst: true } constant)
+                Part("value", ValueText(constant.GetConstantValue()));
+            foreach (var body in BodiesOf(member))
+            {
+                if (body is null)
+                {
+                    Part("body", "-");
+                    continue;
+                }
+                var unit = host.MethodUnit(body);
+                if (broken.Count > 0 && unit.Any(part => part.MetadataToken.Kind == HandleKind.MethodDefinition
+                        && broken.Contains((MethodDefinitionHandle)part.MetadataToken)))
+                    breaks[ReferenceFormatter.FormatSymbol((ISymbol)body.AccessorOwner ?? body)] = body.AccessorOwner is null;
+                Part("body", GeneratedNameNormalizer.Normalize(WithoutScopes(UnitText(host, unit))));
+            }
+        }
+        return "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.Unicode.GetBytes(text.ToString())));
     }
 
     /// <summary>
@@ -995,8 +1387,8 @@ public sealed class AssemblyComparer
         var interfaces = string.Join(",",
             definition.GetInterfaceImplementations()
                 .Select(metadata.GetInterfaceImplementation)
-                .Select(implementation => module.ResolveType(
-                    implementation.Interface, context, implementation.GetCustomAttributes()).ReflectionName)
+                .Select(implementation => (Decoding.OrNull(() => module.ResolveType(
+                    implementation.Interface, context, implementation.GetCustomAttributes())) ?? SpecialType.UnknownType).ReflectionName)
                 .OrderBy(s => s, StringComparer.Ordinal));
         var parameters = string.Join(";", TypeWalker.OwnTypeParameters(type)
             .Select(parameter => $"{parameter.Variance}:" + string.Join(",",
@@ -1004,19 +1396,12 @@ public sealed class AssemblyComparer
         return $"words={SignatureFormatter.FormatTypeKeywords(type)};base={baseType};underlying={underlying};" +
             $"ifaces={interfaces};parameters={parameters}";
 
-        // A base type whose signature cannot be decoded is unknown, as ILSpy's DirectBaseTypes
-        // reads it, so that one damaged type does not end the whole comparison.
-        string BaseTypeName()
-        {
-            try
-            {
-                return module.ResolveType(definition.BaseType, context, metadata.GetCustomAttributes(handle)).ReflectionName;
-            }
-            catch (BadImageFormatException)
-            {
-                return SpecialType.UnknownType.ReflectionName;
-            }
-        }
+        // A base type or an interface whose signature cannot be decoded (Decoding.Failed) is
+        // unknown, as ILSpy's DirectBaseTypes reads a base type the metadata reader cannot read,
+        // so that one damaged type does not end the whole comparison.
+        string BaseTypeName() =>
+            (Decoding.OrNull(() => module.ResolveType(definition.BaseType, context, metadata.GetCustomAttributes(handle)))
+                ?? SpecialType.UnknownType).ReflectionName;
     }
 
     /// <summary>
@@ -1035,13 +1420,16 @@ public sealed class AssemblyComparer
     /// The members of <paramref name="type"/> the comparison lists, each with its match key:
     /// those written in source, and the generated ones as well when the comparer includes them.
     /// </summary>
-    private IEnumerable<MemberEntry> EnumerateMembers(ITypeDefinition type)
+    private IEnumerable<MemberEntry> EnumerateMembers(ITypeDefinition type) =>
+        EnumerateMembers(type, _includeCompilerGenerated);
+
+    private static IEnumerable<MemberEntry> EnumerateMembers(ITypeDefinition type, bool includeGenerated)
     {
         var members = type.DeclaredMethods().Select(m => Entry(m, SymbolCategory.Method))
             .Concat(type.Properties.Select(p => Entry(p, SymbolCategory.Property)))
             .Concat(type.Fields.Select(f => Entry(f, SymbolCategory.Field)))
             .Concat(type.Events.Select(e => Entry(e, SymbolCategory.Event)));
-        return _includeCompilerGenerated ? members : members.Where(entry => !IsGenerated(entry.Symbol));
+        return includeGenerated ? members : members.Where(entry => !IsGenerated(entry.Symbol));
 
         static MemberEntry Entry(IMember member, SymbolCategory category) =>
             new(member, category, BuildMatchKey(member), SignatureFormatter.FormatMember(member),
@@ -1049,7 +1437,8 @@ public sealed class AssemblyComparer
     }
 
     /// <summary>
-    /// The members of <paramref name="type"/> by match key. Members whose keys are alike are told
+    /// The members of <paramref name="type"/>, of A or, with <paramref name="inB"/>, of B, by match
+    /// key, with the codes of anonymous namespaces the builds pair set aside. Members whose keys are alike are told
     /// apart by the order they stand in the type, so that the first of them in A is compared with
     /// the first in B. The key holds the full signature, so only metadata no C# or VB compiler
     /// writes has such members, such as two fields of one name and type from an obfuscator.
@@ -1059,14 +1448,23 @@ public sealed class AssemblyComparer
     /// Where such members stand in another order in the two assemblies, the order pairs the wrong
     /// ones, and the comparison reports their bodies as changed.
     /// </remarks>
-    private Dictionary<string, MemberEntry> MembersByKey(ITypeDefinition type)
+    private Dictionary<string, MemberEntry> MembersByKey(ITypeDefinition type, bool inB) =>
+        Keyed(EnumerateMembers(type), key => Labeled(key, inB));
+
+    /// <summary>
+    /// <paramref name="entries"/> by their match keys, each read through <paramref name="label"/>,
+    /// members whose keys are alike told apart by the order they stand in the type
+    /// (<see cref="MembersByKey"/>).
+    /// </summary>
+    private static Dictionary<string, MemberEntry> Keyed(IEnumerable<MemberEntry> entries, Func<string, string> label)
     {
         var members = new Dictionary<string, MemberEntry>();
-        foreach (var entry in EnumerateMembers(type))
+        foreach (var entry in entries)
         {
-            var key = entry.MatchKey;
+            var matchKey = label(entry.MatchKey);
+            var key = matchKey;
             for (var place = 2; !members.TryAdd(key, entry); place++)
-                key = $"{entry.MatchKey}\n{place}";
+                key = $"{matchKey}\n{place}";
         }
         return members;
     }

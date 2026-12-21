@@ -13,8 +13,9 @@
     BaseShift.Constraints, BaseShift.Variance, BaseShift.Modifiers,
     BaseShift.Namesakes, BaseShift.Defaults, BaseShift.Arity, with the
     class System.Version<T> that Arity.cs declares, BaseShift.Keywords and
-    BaseShift.Bodies, as their files describe, and nothing else, so a comparison
-    of the two assemblies reports exactly those.
+    BaseShift.Bodies and BaseShift.Digests, as their files describe, and nothing
+    else, and takes MovedLib.Point from MovedLib2 where BaseShift takes it from
+    MovedLib, so a comparison of the two assemblies reports exactly those.
   -->
 
   <PropertyGroup>
@@ -49,6 +50,11 @@
     <Compile Include="..\BaseShift\Keywords.cs" Link="Keywords.cs" />
     <Compile Include="..\BaseShift\Bodies.cs" Link="Bodies.cs" />
     <Compile Include="..\BaseShift\Foreign.cs" Link="Foreign.cs" />
+    <Compile Include="..\BaseShift\Digests.cs" Link="Digests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MovedLib2\MovedLib2.csproj" />
   </ItemGroup>
 
 </Project>

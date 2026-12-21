@@ -318,7 +318,7 @@ public static class MethodUseScanner
     /// for a <c>task { }</c>; null for a type that is no such state machine.
     /// </summary>
     private static IType ResumableData(ITypeDefinition type) =>
-        type.DirectBaseTypes
+        TypeWalker.DirectBases(type)
             .OfType<ParameterizedType>()
             .FirstOrDefault(baseType => baseType.GenericType.GetDefinitionOrUnknown()?.FullTypeName == ResumableStateMachine)
             ?.TypeArguments[0];
