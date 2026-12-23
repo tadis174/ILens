@@ -5,10 +5,10 @@ namespace Tests;
 /// <summary>
 /// End-to-end tests for answers about an assembly whose class Shop.Item derives from a class whose
 /// signature names an array of rank 0, which <see cref="UndecodableBaseAssembly"/> writes. The
-/// decompiler's type system cannot read Item's base types, nor those of Shop.Sub, which derives
-/// from Item. A question that walks every class of the assembly passes the two over and ends
-/// with a line that names Item; a question about Item or Sub that needs their base types is an
-/// error that names Item.
+/// decompiler's type system reads that array as one of rank 1, a type the row does not name, so
+/// ILens cannot read Item's base types, nor those of Shop.Sub, which derives from Item. A question
+/// that walks every class of the assembly passes the two over and ends with a line that names Item;
+/// a question about Item or Sub that needs their base types is an error that names Item.
 /// </summary>
 public sealed class UndecodableBaseTests : IClassFixture<ILensServerFixture>
 {
@@ -28,8 +28,7 @@ public sealed class UndecodableBaseTests : IClassFixture<ILensServerFixture>
         "Implementation: code can call Shop.IUse.Use() instead; ask about that member for its uses.\n" +
         "Not checked: whether it implements more interface members; the base types of Shop.Item cannot be decoded")]
     [InlineData("Shop.Plain", "Use", "call_sites",
-        "1 call to Shop.Plain.Use():\nShop.Caller.Run(Plain, IUse)\n  plain.Use()\n" +
-        "Not shown: 1 call in 1 member, which failed to decompile:\n  Shop.Sub.Use() (ArgumentOutOfRangeException)\n" +
+        "2 calls to Shop.Plain.Use():\nShop.Caller.Run(Plain, IUse)\n  plain.Use()\nShop.Sub.Use()\n  new Plain().Use()\n" +
         "Implementation: code can call Shop.IUse.Use() instead; ask about that member for its uses.\n" +
         "Not checked: whether it implements more interface members; the base types of Shop.Item cannot be decoded")]
     [InlineData("Shop.Plain", "Use", "overridden_by", "No overrides of Shop.Plain.Use() [declared]\n" + NotChecked)]
@@ -63,8 +62,9 @@ public sealed class UndecodableBaseTests : IClassFixture<ILensServerFixture>
         try
         {
             // Item's constructor calls the constructor of its base class, whose class is the
-            // specification that changed, so its IL changed too.
-            Assert.Equal("1 changed type:\n~ Shop.Item [metadata,bodies]",
+            // specification that changed, so its IL changed too. Its C# reads alike, since the
+            // call to the base constructor is implicit there.
+            Assert.Equal("1 changed type:\n~ Shop.Item [metadata,il]",
                 await CallToolText("compare", new() { ["assembly_a"] = a, ["assembly_b"] = b }));
         }
         finally
@@ -83,7 +83,7 @@ public sealed class UndecodableBaseTests : IClassFixture<ILensServerFixture>
         try
         {
             Assert.Equal(
-                "1 member change in Shop.Item:\n~ public Item()\n" +
+                "1 member change in Shop.Item:\n~ public Item() [il]\n" +
                 "Declaration: public class Shop.Item : System.Collections.Generic.List<int[,]> → " +
                 "Shop.Item, whose base types cannot be decoded",
                 await CallToolText("compare", new() { ["assembly_a"] = a, ["assembly_b"] = b, ["type_name"] = "Shop.Item" }));

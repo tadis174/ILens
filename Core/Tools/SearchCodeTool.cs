@@ -126,7 +126,12 @@ public static class SearchCodeTool
         var keywords = byReference.Count == 0 ? null
             : host.NotCheckedKeywordsInCode(byReference.SelectMany(type => Scope.WithNested(metadata, type))
                 .SelectMany(type => metadata.GetTypeDefinition(type).GetMethods()));
-        var notChecked = new[] { host.NotCheckedBrokenBodies(scope.Methods(metadata), shownApartAsIs: true), keywords }
+        var notChecked = new[]
+            {
+                host.NotCheckedBrokenBodies(scope.Methods(metadata), shownApartAsIs: true),
+                host.NotCheckedRefusedRanks(scope.Methods(metadata)),
+                keywords,
+            }
             .Where(line => line is not null).ToList();
         return Format(hits, failed, limit, $"matching {regex}{scope.Label}",
             notChecked.Count == 0 ? null : string.Join("\n", notChecked));

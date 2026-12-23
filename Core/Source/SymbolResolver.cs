@@ -255,8 +255,14 @@ public sealed class SymbolResolver
                 || (returnType != null && TypeMatcher.Matches(returnType, ReturnType, exact)));
 
         /// <inheritdoc cref="Fits(IReadOnlyList{IType}, IType, bool)"/>
+        /// <remarks>
+        /// No type pattern fits a method whose declaration names an array of a rank the runtime
+        /// refuses (<see cref="Decoding.DeclarationUnreadable"/>), also where it is specialized
+        /// through a constructed type, whose arrays the type system rebuilt without that rank.
+        /// </remarks>
         public bool Fits(IMethod method, bool exact) =>
-            Fits(method.Parameters.Select(parameter => parameter.Type).ToList(), method.ReturnType, exact);
+            !(HasPatterns && Decoding.DeclarationUnreadable(method))
+            && Fits(method.Parameters.Select(parameter => parameter.Type).ToList(), method.ReturnType, exact);
 
         /// <summary>
         /// The hint as an error names it: <c>parameter types (string, int)</c> or
@@ -331,6 +337,16 @@ public sealed class SymbolResolver
             throw AmbiguousType(typeName, lookup);
         if (lookup.Defined.Count == 1)
             return (lookup.Defined[0], null);
+        // No row names the class of an attribute the compiler stores without one, or an enum such
+        // an attribute takes, so the lookup does not find it by its name without the namespace. A
+        // class outside any namespace has the name asked about as its full name, so the name stands
+        // as written.
+        if (lookup is { Count: 0, Parsed: { HasArity: false, Segments: [var only] } }
+            && CompilerStoredAttributes.FullNameOf(_typeSystem.MainModule.MetadataFile.Metadata, only.Name) is { } stored
+            && stored != only.Name)
+            return ResolveTypeOrExternal(stored);
+        if (CoreTypeMeant(typeName, lookup) is { } core)
+            return ResolveTypeOrExternal(core);
         return (null, ExternalNamed(typeName, lookup) ?? throw NotDefined(typeName, lookup));
     }
 
@@ -343,8 +359,45 @@ public sealed class SymbolResolver
     public ExternalTypeName TryResolveExternal(string typeName, bool asked = false)
     {
         var lookup = Lookup(typeName, asked);
+        if (asked && CoreTypeMeant(typeName, lookup) is { } core)
+            return TryResolveExternal(core);
         return lookup.Defined.Count == 0 ? ExternalNamed(typeName, lookup) : null;
     }
+
+    /// <summary>
+    /// The full name of the core type a caller means by <paramref name="typeName"/> where
+    /// <paramref name="lookup"/> found no type of the name: the type of that own name or of that
+    /// C# keyword, as <c>System.Boolean</c> for <c>Boolean</c> and <c>bool</c>; null for any other
+    /// name. A signature writes such a type as a type code, so an assembly can use it without a
+    /// reference row, and a question about its short name would answer that nothing uses it.
+    /// </summary>
+    private static string CoreTypeMeant(string typeName, TypeLookup lookup) =>
+        lookup is { Count: 0, Parsed: { HasArity: false, Segments: [var only] } } && !EndsInArrayBrackets(typeName)
+            ? CoreTypes
+                .Where(code => only.Name == code.ToString() || only.Name == KeywordOf(code))
+                .Select(code => $"System.{code}")
+                .FirstOrDefault()
+            : null;
+
+    /// <summary>
+    /// The C# keyword of a core type, or null; ILSpy's list leaves out nint and nuint, which
+    /// answers write for System.IntPtr and System.UIntPtr in an assembly built for .NET 7 or later.
+    /// </summary>
+    private static string KeywordOf(KnownTypeCode code) => code switch
+    {
+        KnownTypeCode.IntPtr => "nint",
+        KnownTypeCode.UIntPtr => "nuint",
+        _ => KnownTypeReference.GetCSharpNameByTypeCode(code),
+    };
+
+    /// <summary>The types a signature writes as a type code, and decimal, which has a C# keyword as well.</summary>
+    private static readonly KnownTypeCode[] CoreTypes =
+    [
+        KnownTypeCode.Object, KnownTypeCode.Boolean, KnownTypeCode.Char, KnownTypeCode.SByte, KnownTypeCode.Byte,
+        KnownTypeCode.Int16, KnownTypeCode.UInt16, KnownTypeCode.Int32, KnownTypeCode.UInt32, KnownTypeCode.Int64,
+        KnownTypeCode.UInt64, KnownTypeCode.Single, KnownTypeCode.Double, KnownTypeCode.Decimal, KnownTypeCode.String,
+        KnownTypeCode.Void, KnownTypeCode.IntPtr, KnownTypeCode.UIntPtr, KnownTypeCode.TypedReference,
+    ];
 
     /// <summary>
     /// The one referenced or forwarded type <paramref name="lookup"/> found, or, where the
@@ -596,6 +649,28 @@ public sealed class SymbolResolver
         if (lookup.Defined.Count == 0)
             return null;
         return lookup.Count == 1 ? lookup.Defined[0] : throw AmbiguousType(typeName, lookup);
+    }
+
+    /// <summary>
+    /// True where <paramref name="typeName"/> matches more than one type the assembly defines,
+    /// references or forwards, the name <see cref="ResolveType"/> refuses with the list of them.
+    /// </summary>
+    public bool MatchesSeveral(string typeName) => Lookup(typeName, asked: true).Count > 1;
+
+    /// <summary>
+    /// The types <paramref name="typeName"/> matches, for compare's error about a name that
+    /// matches several types in either build: their count; the types in a group for each kind
+    /// after <paramref name="subject"/>, as in <c>A defines Shop.Crate&lt;&gt;; it references
+    /// Shop.Crate from Lib</c> (<see cref="FormatGroups"/>), null where it matches none; and
+    /// their names alone where the assembly defines them all, null otherwise.
+    /// </summary>
+    public (int Count, string Groups, string Names) TypesMatching(string typeName, string subject)
+    {
+        var lookup = Lookup(typeName, asked: true);
+        if (lookup.Count == 0)
+            return (0, null, null);
+        return (lookup.Count, FormatGroups(lookup.Defined, lookup.Referenced, lookup.Forwarded, subject),
+            lookup.Referenced.Count + lookup.Forwarded.Count == 0 ? FormatTypeList(lookup.Defined) : null);
     }
 
     /// <summary>
@@ -1420,6 +1495,7 @@ public sealed class SymbolResolver
             is not { } found
             || IsExternal(found.Method))
             return null;
+        RequireReadable(found.Method);
         return found;
     }
 
@@ -1449,6 +1525,7 @@ public sealed class SymbolResolver
             if (here.Count > 0)
             {
                 RequireOwn(type, here[0]);
+                here.ForEach(RequireReadable);
                 return here;
             }
         }
@@ -1770,6 +1847,7 @@ public sealed class SymbolResolver
         if (LookThrough(type, memberName, hint) is not { } through
             || FindExtensionBeside(through.Members, through.Named, through.LookedFor, hint, methodsOnly) is not { } found)
             return null;
+        RequireReadable(found.Method);
 
         var definition = through.Definition;
         if (definition is null)
@@ -2370,6 +2448,7 @@ public sealed class SymbolResolver
         var members = ArrayMembers(out var levels, out var unreadCore);
         if (FindExtensionBeside(members, named, memberName, hint, methodsOnly) is { } found)
         {
+            RequireReadable(found.Method);
             var notChecked = unreadCore is not null
                 ? NotReadLine(unreadCore.TypeName, memberName, unreadCore.Reason)
                 : array.Unread.Count > 0
@@ -2864,7 +2943,10 @@ public sealed class SymbolResolver
     private void RequireOwn(ITypeDefinition type, IEntity found, MethodHint hint = null)
     {
         if (!IsExternal(found))
+        {
+            RequireReadable(found);
             return;
+        }
 
         var declaringType = found.DeclaringTypeDefinition;
         IReadOnlyList<IEntity> named = found is IMethod
@@ -2881,6 +2963,17 @@ public sealed class SymbolResolver
             $"{ReferenceFormatter.FormatTypeName(type)} inherits {ReferenceFormatter.FormatList(named)} from {from} " +
             $"this assembly does not define; {ReferenceFormatter.FormatTypeName(declaringType)} comes from {file}" +
             $"{ExplicitClause(type, found.Name, hint ?? MethodHint.None)}.");
+    }
+
+    /// <summary>
+    /// Throws where <paramref name="found"/>'s own declaration names an array of a rank the
+    /// runtime refuses (<see cref="Decoding.Unreadable"/>): the type system reads its signature
+    /// with another rank, so an answer about it would be about a member the row does not declare.
+    /// </summary>
+    private static void RequireReadable(IEntity found)
+    {
+        if (found is IMember member && Decoding.Unreadable(member, ReferenceFormatter.FormatSymbol(member)) is { } error)
+            throw error;
     }
 
     /// <summary>
@@ -2994,7 +3087,7 @@ public sealed class SymbolResolver
     /// needs this.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ExtensionInfo gives a
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: ExtensionInfo gives a
     /// block's properties as the compiler's grouping class declares them and maps each accessor
     /// to the method the compiler made of it (GetMembersOfGroup, InfoOfExtensionMember). The
     /// case: Decompile_OfABlockPropertysName_NamesTheMethodsOfItsAccessors in
@@ -3227,8 +3320,8 @@ public sealed class SymbolResolver
         // the decompiler's type system, as are those base classes, while each method's receiver
         // is read in this one. So types compare by ReflectionName, which matches across the two
         // type systems and, unlike FullName, tells 'this Task' from 'this Task<TResult>'.
-        var targetTypes = new HashSet<string>(targetType.GetAllBaseTypes()
-            .Concat(BasesOf(targetType).Levels.SelectMany(level => level.GetAllBaseTypes()))
+        var targetTypes = new HashSet<string>(Decoding.Walked(targetType.GetAllBaseTypes())
+            .Concat(BasesOf(targetType).Levels.SelectMany(level => Decoding.Walked(level.GetAllBaseTypes())))
             .Select(t => t.GetDefinitionOrUnknown()?.ReflectionName)
             .OfType<string>());
         // C# 14 converts a string and a span to a read-only span for a receiver that is not passed
@@ -3351,7 +3444,7 @@ public sealed class SymbolResolver
     /// static class that is not nested can declare blocks.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: MetadataTypeDefinition's
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: MetadataTypeDefinition's
     /// ExtensionInfo is null for a class without ExtensionAttribute (HasExtensions) and for one
     /// without blocks, and is built anew on each use in an uncached type system, as ILens's is;
     /// GetMembersOfGroup gives a block's properties with their accessors. The case:

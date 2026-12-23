@@ -260,7 +260,7 @@ public static class ListMembersTool
     /// as generated where its methods are, since the class the compiler declares it in is.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ExtensionInfo gives each
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: ExtensionInfo gives each
     /// block by its marker method, whose one parameter is the receiver, gives a block's members
     /// as the compiler's grouping class declares them, a property once for its accessors, and
     /// maps each to the method the compiler made of it (ExtensionGroups, GetMembersOfGroup,

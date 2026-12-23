@@ -349,21 +349,23 @@ public static class TypeWalker
     /// The direct base types of <paramref name="type"/>, as ILSpy's <c>DirectBaseTypes</c> reads
     /// them, or an error that names the class where they cannot be decoded
     /// (<see cref="Decoding.Failed"/>), since the type system's own error names none.
-    /// ILens's own reads of a type's direct base types go through here; ILSpy's walks, such as
-    /// GetAllBaseTypes, read DirectBaseTypes and fail with the type system's error.
+    /// ILens's own reads of a type's direct base types go through here.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>DirectBaseTypes</c> reads
-    /// a base class the metadata reader cannot read as unknown, but passes on the
-    /// ArgumentOutOfRangeException of a base class whose signature names an array of rank 0, and
-    /// keeps nothing, so every read of the class's base types throws again, and so does every walk
-    /// over the base types of a class derived from it. The cases: UndecodableBaseTests.
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>DirectBaseTypes</c> reads
+    /// a base class the metadata reader cannot read as unknown, and so does it where building the
+    /// base type throws ArgumentOutOfRangeException or IndexOutOfRangeException, but it reads a
+    /// base class whose signature names an array of rank 0 with the rank clamped to 1, and passes
+    /// on the ArgumentException of a count of type arguments that does not match the generic type.
+    /// The class's row is therefore read for such an array (<see cref="Decoding.DirectBases"/>),
+    /// and ILSpy's own walks, such as GetAllBaseTypes, are read through
+    /// <see cref="Decoding.Walked"/>. The cases: UndecodableBaseTests.
     /// </remarks>
     public static IReadOnlyList<IType> DirectBases(IType type)
     {
         try
         {
-            return [.. type.DirectBaseTypes];
+            return Decoding.DirectBases(type);
         }
         catch (Exception e) when (Decoding.Failed(e))
         {
@@ -386,7 +388,7 @@ public static class TypeWalker
             IEnumerable<IType> bases;
             try
             {
-                bases = [.. current.DirectBaseTypes];
+                bases = Decoding.DirectBases(current);
             }
             catch (Exception e) when (Decoding.Failed(e))
             {
@@ -446,7 +448,7 @@ public static class TypeWalker
     /// method alone; the method it makes of an instance property's accessor takes the receiver as
     /// its first parameter as well, and that of a static member takes none, whose receiver only the
     /// block's marker method names.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ExtensionInfo, which a type
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: ExtensionInfo, which a type
     /// system built with ExtensionMembers gives a class that declares blocks, maps a method of the
     /// class to the block member it was made of (InfoOfImplementationMember), looked up by the
     /// method's MemberDefinition. The case: ExtensionBlockTests, through InterfaceShapes'
@@ -528,7 +530,7 @@ public static class TypeWalker
     /// <paramref name="declared"/> is null or <paramref name="extensions"/> maps it to none.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: GetMembersOfGroup gives a
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: GetMembersOfGroup gives a
     /// block's members specialized to the block's own type parameters, while
     /// InfoOfExtensionMember looks a member up by the definition the compiler's grouping class
     /// holds, so it is given the member's MemberDefinition. The case:

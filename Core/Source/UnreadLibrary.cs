@@ -23,7 +23,7 @@ namespace ILens;
 /// only passes the name on.
 /// </para>
 /// <para>
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050:
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
 /// <c>TypeProvider.GetTypeFromReference</c> looks for the class in the library the reference
 /// resolves to, and in every loaded module where it resolves to none;
 /// <c>DefaultAssemblyReference.Resolve</c>, <c>MetadataModule.GetTypeDefinition</c> and

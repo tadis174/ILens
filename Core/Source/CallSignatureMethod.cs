@@ -21,7 +21,7 @@ namespace ILens;
 /// for which no class of another library stands in.
 /// </summary>
 /// <remarks>
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the type system's method for a
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the type system's method for a
 /// call its class does not declare, <c>FakeMethod</c>, is internal, and so is
 /// <c>SpecializedMethod.Create</c>, so this class answers as <c>FakeMethod</c> does and specializes
 /// itself through the public constructor of <c>SpecializedMethod</c>. The cases:

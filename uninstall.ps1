@@ -15,11 +15,12 @@ function Write-Success { param([string]$Message) Write-Host $Message -Foreground
 
 $didSomething = $false
 
-# 1. Remove the install directory.
-if (Test-Path $installDir) {
+# 1. Remove the install directory. Paths are passed literally, since PowerShell reads '['
+#    and ']' in a path as a wildcard.
+if (Test-Path -LiteralPath $installDir) {
     Write-Step "Removing $installDir"
     try {
-        Remove-Item -Path $installDir -Recurse -Force
+        Remove-Item -LiteralPath $installDir -Recurse -Force
     } catch {
         throw @"
 Could not remove ${installDir}: $($_.Exception.Message)

@@ -23,7 +23,7 @@ namespace ILens;
 /// The record goes by the method object, which it drops with the object. A declaration is one
 /// object for every call that finds it, so it is never recorded: a call not read from it gets an
 /// object of its own.
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>MetadataModule.ResolveMethod</c>
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>MetadataModule.ResolveMethod</c>
 /// keeps no cache, and <c>ResolveMethodReference</c> makes a new method through
 /// <c>CreateFakeMethod</c> each time it reads a row whose class does not declare the method, so
 /// that one object stands for one row; <c>TypeProvider.GetTypeFromReference</c> takes a class
@@ -70,7 +70,7 @@ public sealed class CallRows
         if (!first.Parameters.Any(parameter => ParameterPassing.Of(parameter).ByReference))
             return first;
         var notRead = rows
-            .Where((row, index) => (index == 0 ? first : Decoding.OrNull(() => resolve(row))) is { } method
+            .Where((row, index) => (index == 0 ? first : Decoding.OrNull(module, row, () => resolve(row))) is { } method
                 && (KeywordIsUnknown(method) || OfAnotherLibrary(module, method, row)))
             .ToList();
         if (notRead.Count == 0)
@@ -92,7 +92,7 @@ public sealed class CallRows
     {
         var definition = module.GetDefinition(caller);
         var context = new GenericContext(definition.DeclaringTypeDefinition?.TypeParameters, definition.TypeParameters);
-        if (Decoding.OrNull(() => module.ResolveMethod(token, context)) is not { } method)
+        if (Decoding.OrNull(module, token, () => module.ResolveMethod(token, context)) is not { } method)
             return null;
         return RowOf(module.MetadataFile.Metadata, token) is { } row ? Read(module, method, row) : method;
     }

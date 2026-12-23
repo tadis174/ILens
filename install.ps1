@@ -17,6 +17,9 @@ $troubleshootingUrl = "${guideUrl}#appendix-install-troubleshooting"
 function Write-Step    { param([string]$Message) Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Success { param([string]$Message) Write-Host $Message -ForegroundColor Green }
 
+# Every path below is passed literally, since PowerShell reads '[' and ']' in a path as a
+# wildcard, and %LOCALAPPDATA% and %TEMP% can be moved to a folder whose path holds them.
+
 # 1. Download the release ZIP (one retry on network failure).
 Write-Step "Downloading ILens from $zipUrl"
 $maxAttempts = 2
@@ -27,7 +30,9 @@ while (-not $downloaded -and $attempt -lt $maxAttempts) {
     try {
         # Use TLS 1.2 explicitly on older PowerShell hosts; harmless elsewhere.
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $zipUrl -OutFile $tempZip -UseBasicParsing
+        # Not -OutFile, which Windows PowerShell 5.1 reads as a wildcard path.
+        $response = Invoke-WebRequest -Uri $zipUrl -UseBasicParsing
+        [System.IO.File]::WriteAllBytes($tempZip, $response.RawContentStream.ToArray())
         $downloaded = $true
     } catch {
         if ($attempt -lt $maxAttempts) {
@@ -59,13 +64,14 @@ A file in that directory is still in use. Close any process holding it open
 }
 Write-Step "Extracting to $stagingDir"
 try {
-    New-Item -Path $stagingDir -ItemType Directory -Force | Out-Null
-    Expand-Archive -Path $tempZip -DestinationPath $stagingDir -Force
+    # Expand-Archive makes the folder itself: it fails on an existing one whose path holds
+    # a bracket, since it does not find it and tries to create it.
+    Expand-Archive -LiteralPath $tempZip -DestinationPath $stagingDir
 } catch {
     throw "Could not extract $tempZip to ${stagingDir}: $($_.Exception.Message)"
 } finally {
-    if (Test-Path $tempZip) {
-        Remove-Item -Path $tempZip -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $tempZip) {
+        Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -75,7 +81,7 @@ $stopped = "The installation stopped, and $installDir is as it was before."
 try {
     # 3. Verify the binary landed. Missing here usually means antivirus quarantined it.
     $binaryPath = Join-Path $stagingDir 'ILens.exe'
-    if (-not (Test-Path $binaryPath)) {
+    if (-not (Test-Path -LiteralPath $binaryPath)) {
         throw @"
 ILens.exe was not found in $stagingDir after extraction.
 Antivirus software (Windows Defender, etc.) may have quarantined the file
@@ -176,7 +182,7 @@ If it does not help, please report the output:
 #    loaded. The typical holders are MCP server processes spawned by AI clients (Claude
 #    Code sessions, Claude Desktop) that registered ILens. A process that cannot be
 #    stopped shows up in step 6, where the install cannot be moved aside.
-if (Test-Path $installDir) {
+if (Test-Path -LiteralPath $installDir) {
     $running = @(Get-Process ILens -ErrorAction SilentlyContinue)
     if ($running.Count -gt 0) {
         Write-Step "Stopping $($running.Count) running ILens process(es)"
@@ -189,7 +195,7 @@ if (Test-Path $installDir) {
 #    the earlier one. Renaming a folder fails as a whole while a file in it is held open,
 #    so a failure here leaves the installed version complete.
 $movedAside = $false
-if (Test-Path $installDir) {
+if (Test-Path -LiteralPath $installDir) {
     Write-Step "Replacing the install at $installDir"
     # Right after step 5's stop, Windows can still refuse the rename for a moment, as it
     # refuses the removal below, so it is retried for up to 10 s.

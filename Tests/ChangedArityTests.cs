@@ -9,7 +9,8 @@ namespace Tests;
 /// answers that only one build has the type, as the list says, where each build's own lookup of a
 /// name without a count would find the generic class of the other and compare the two as one. A
 /// name that fits neither build's class exactly and finds a different class in each is an error
-/// that names both. BaseShift.Arity holds the classes, and BaseShift2 the classes of their names
+/// that names both, and a name that matches several classes in either build an error that names
+/// each build's. BaseShift.Arity holds the classes, and BaseShift2 the classes of their names
 /// with other type parameters.
 /// </summary>
 public sealed class ChangedArityTests : IClassFixture<ILensServerFixture>
@@ -130,6 +131,35 @@ public sealed class ChangedArityTests : IClassFixture<ILensServerFixture>
             $"Error: ArgumentException: Type name '{Arity}.Crate' matches {Arity}.Crate<> in A and {Arity}.Crate<,> " +
             "in B. Name one as listed.",
             text);
+    }
+
+    // A name without its namespace that matches several classes in one build names each build's,
+    // so the class of the name in the other build stays in view. Point, which both builds define in
+    // BaseShift.Modifiers beside the MovedLib.Point each references from another library, shows the
+    // groups of each build.
+    [Theory]
+    [InlineData(true, "Command", null,
+        $"matches 1 type in A and 2 in B. A defines {Arity}.Command. B defines {Arity}.Command<,>, {Arity}.Command<>.")]
+    [InlineData(false, "Command", null,
+        $"matches 2 types in A and 1 in B. A defines {Arity}.Command<,>, {Arity}.Command<>. B defines {Arity}.Command.")]
+    [InlineData(true, "Command", "Run",
+        $"matches 1 type in A and 2 in B. A defines {Arity}.Command. B defines {Arity}.Command<,>, {Arity}.Command<>.")]
+    [InlineData(true, "Point", null,
+        "matches 2 types in A and 2 in B. A defines BaseShift.Modifiers.Point; it references MovedLib.Point from " +
+        "MovedLib, Version=1.0.0.0. B defines BaseShift.Modifiers.Point; it references MovedLib.Point from MovedLib2, " +
+        "Version=1.0.0.0.")]
+    public async Task Compare_ANameWithoutItsNamespace_ThatMatchesSeveralTypesInABuild_IsAnErrorNamingEachBuildsTypes(
+        bool forward, string typeName, string? memberName, string expected)
+    {
+        var arguments = new Dictionary<string, object?> { ["type_name"] = typeName };
+        if (memberName is not null)
+            arguments["member_name"] = memberName;
+
+        CallToolResult result = await _server.Client.CallToolAsync("compare", Arguments(forward, arguments));
+
+        string text = string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
+        Assert.True(result.IsError, $"Expected an error, got: {text}");
+        Assert.Equal($"Error: ArgumentException: Type name '{typeName}' {expected} Name one as listed.", text);
     }
 
     // A name both builds read as one generic class still compares that class, and a name with its

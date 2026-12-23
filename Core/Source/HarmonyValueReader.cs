@@ -624,7 +624,7 @@ internal sealed class HarmonyValueReader
     /// need not be the one the decompiled code's types belong to.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: DecompilerTypeSystem keeps
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: DecompilerTypeSystem keeps
     /// TypeSystemOptions.NativeIntegersWithoutAttribute only for an assembly built for .NET 7 or
     /// later; ModernUser's NativeLookups in the Harmony tests shows it.
     /// </remarks>

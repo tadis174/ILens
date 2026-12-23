@@ -66,6 +66,7 @@ public sealed class GlobalAttributeTarget : ISymbol
             try
             {
                 var constructor = metadata.GetCustomAttribute(handle).Constructor;
+                Decoding.CheckRow(module, constructor);
                 return type.Equals(module.ResolveMethod(constructor, default)?.DeclaringType.GetDefinition());
             }
             catch (Exception e) when (Decoding.Failed(e))

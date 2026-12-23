@@ -61,7 +61,7 @@ namespace ILens;
 /// ICSharpCode.Decompiler found no member whose flags are at odds with the runtime's rule. A
 /// compiler found to write such members would argue for reading its assemblies' base classes as
 /// well.</para>
-/// <para>Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>IsOverride</c> and
+/// <para>Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>IsOverride</c> and
 /// <c>IsSealed</c> of a method read its flags alone, and <c>IsVirtual</c> of an instance
 /// method holds only with the new-slot flag; <c>InheritanceHelper.GetBaseMembers</c> looks at a
 /// base class's accessors only for an accessor, so a method without a property row that
@@ -153,7 +153,7 @@ public static class Overriding
     /// comparing objects, while an event builds its class anew at every question in a type
     /// system that keeps no objects, as ILens's own is. There the first base member of an event
     /// is the event itself, on which a walk up the overrides does not end.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>GetBaseMembers</c> and
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>GetBaseMembers</c> and
     /// <c>MetadataEvent.DeclaringTypeDefinition</c> read as described. The case:
     /// AMethodAPropertyAnEventAndAnAccessor_AreAnsweredAlike in OverrideTests.
     /// </remarks>
@@ -164,7 +164,7 @@ public static class Overriding
         if (own.DeclaringTypeDefinition is not { } declaring)
             yield break;
         var name = own.Name;
-        foreach (var baseType in declaring.GetNonInterfaceBaseTypes().Reverse())
+        foreach (var baseType in Decoding.Walked(declaring.GetNonInterfaceBaseTypes()).Reverse())
         {
             if (declaring.Equals(baseType.GetDefinition()))
                 continue;

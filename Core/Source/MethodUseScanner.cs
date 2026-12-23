@@ -194,12 +194,12 @@ public static class MethodUseScanner
                 switch (token.Kind)
                 {
                     case HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification:
-                        if (Decoding.OrNull(() => module.ResolveType(token, context)) is { } type)
+                        if (Decoding.OrNull(module, token, () => module.ResolveType(token, context)) is { } type)
                             named.Add((type, inHandler));
                         break;
                     case HandleKind.FieldDefinition or HandleKind.MethodDefinition
                         or HandleKind.MemberReference or HandleKind.MethodSpecification:
-                        if (Decoding.OrNull(() => module.ResolveEntity(token, context)) is { } member)
+                        if (Decoding.OrNull(module, token, () => module.ResolveEntity(token, context)) is { } member)
                         {
                             if (member is IMethod called && CallRows.RowOf(file.Metadata, token) is { } row)
                                 member = calls.Read(module, called, row);
@@ -352,7 +352,7 @@ public static class MethodUseScanner
 
     /// <summary>True for an awaiter: a type that implements <c>INotifyCompletion</c>.</summary>
     private static bool IsAwaiter(IType type) =>
-        type.GetAllBaseTypes().Any(baseType => baseType.FullName == "System.Runtime.CompilerServices.INotifyCompletion");
+        Decoding.Walked(type.GetAllBaseTypes()).Any(baseType => baseType.FullName == "System.Runtime.CompilerServices.INotifyCompletion");
 
     /// <summary>
     /// The instructions, as the range of their offsets, of the handler of the outermost catch in
@@ -448,7 +448,7 @@ public static class MethodUseScanner
                 FullTypeName? type = parent.Kind is HandleKind.TypeReference or HandleKind.TypeDefinition
                     ? parent.GetFullTypeName(metadata)
                     : parent.Kind == HandleKind.TypeSpecification
-                        ? Decoding.OrNull(() => module.ResolveType(parent, context))?.GetDefinitionOrUnknown()?.FullTypeName
+                        ? Decoding.OrNull(module, parent, () => module.ResolveType(parent, context))?.GetDefinitionOrUnknown()?.FullTypeName
                         : null;
                 return type is { } declaring
                     ? new UnreadMember(declaring, metadata.GetString(reference.Name),

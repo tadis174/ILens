@@ -40,23 +40,47 @@ public static class CallSiteReport
     /// methods one is told apart from where it is named alone.
     /// </summary>
     public static string Format(AssemblyHost host, IReadOnlyList<IMethod> targets, string typeDisplay,
-        Func<IMethod, IEnumerable<IMethod>> namesakes, string parameterName, bool nonDefaultOnly, int limit)
+        Func<IMethod, IEnumerable<IMethod>> namesakes, string parameterName, bool nonDefaultOnly, int limit) =>
+        Format(host, targets, typeDisplay, namesakes, parameterName, nonDefaultOnly, limit, external: null, null);
+
+    /// <summary>
+    /// <see cref="Format(AssemblyHost, IReadOnlyList{IMethod}, string, Func{IMethod, IEnumerable{IMethod}}, string, bool, int)"/>
+    /// for methods of a type another assembly defines, <paramref name="targets"/>, each with the
+    /// rows of this assembly that name it, and with the number of its uses as an attribute,
+    /// which <paramref name="usesAsAttribute"/> gives. <paramref name="named"/> names a target where the answer names one alone,
+    /// as the rows write it.
+    /// </summary>
+    public static string Format(AssemblyHost host, IReadOnlyList<CallSiteFinder.ExternalTarget> targets,
+        string typeDisplay, Func<IMethod, string> named, string parameterName, bool nonDefaultOnly,
+        int limit, Func<IMethod, int> usesAsAttribute) =>
+        Format(host, targets.Select(target => target.Method).ToList(), typeDisplay, _ => [], parameterName,
+            nonDefaultOnly, limit, targets, usesAsAttribute, named);
+
+    private static string Format(AssemblyHost host, IReadOnlyList<IMethod> targets, string typeDisplay,
+        Func<IMethod, IEnumerable<IMethod>> namesakes, string parameterName, bool nonDefaultOnly, int limit,
+        IReadOnlyList<CallSiteFinder.ExternalTarget> external, Func<IMethod, int> usesAsAttribute,
+        Func<IMethod, string> named = null)
     {
         RequireParameterName(parameterName, nonDefaultOnly);
         var byParameter = !string.IsNullOrEmpty(parameterName);
         // The name the overloads have, which for a constructor asked for by its type's name is .ctor.
         var methodName = targets[0].Name;
         if (byParameter)
+        {
             targets = OverloadsWith(targets, parameterName, nonDefaultOnly, typeDisplay, methodName);
+            external = external?.Where(target => targets.Contains(target.Method)).ToList();
+        }
 
         // One method is named in full where another of its name would read alike, or where a
         // short name in its line would stand for two classes.
-        var subject = targets.Count == 1
+        var subject = targets.Count == 1 && named is not null ? named(targets[0])
+            : targets.Count == 1
             ? ReferenceFormatter.NameAmong(targets[0], namesakes(targets[0]),
                 (method, full) => ReferenceFormatter.FormatMethodReference(method, full))
             : $"{typeDisplay}.{methodName} ({targets.Count} overloads)";
-        var result = CallSiteFinder.Find(host, targets);
-        var routes = string.Concat(targets
+        var result = external is null ? CallSiteFinder.Find(host, targets) : CallSiteFinder.Find(host, external);
+        // The routes are those through this assembly's own declarations.
+        var routes = external is not null ? "" : string.Concat(targets
             .SelectMany(target => UsageRoutes.For(host, target, listsCalls: true))
             .Distinct()
             .Select(route => "\n" + route));
@@ -64,15 +88,15 @@ public static class CallSiteReport
         // property it names through the setter without one, so no count of calls shows either,
         // and without this line "No calls" would read as nothing passing the constructor or
         // the setter anything.
-        var usesAsAttribute = host.CountAttributeUses(targets.Where(target => target.IsConstructor && !target.IsStatic))
-            + host.CountNamedArgumentUses(targets
-                .Where(target => target.AccessorKind == System.Reflection.MethodSemanticsAttributes.Setter)
-                .Select(target => target.AccessorOwner)
-                .OfType<IProperty>());
-        var notShownAsAttribute = usesAsAttribute == 0
-            ? ""
-            : $"\nNot shown: {AttributeUse.Count(usesAsAttribute)} as an attribute; " +
-              $"{AnalysisKind.UsedBy.ToSchemaName()} lists {(usesAsAttribute == 1 ? "it" : "them")}";
+        // The uses are counted for the targets the answer lists, after a parameter narrowed them.
+        var attributeUses = usesAsAttribute is not null
+            ? targets.Sum(usesAsAttribute)
+            : host.CountAttributeUses(targets.Where(target => target.IsConstructor && !target.IsStatic))
+                + host.CountNamedArgumentUses(targets
+                    .Where(target => target.AccessorKind == System.Reflection.MethodSemanticsAttributes.Setter)
+                    .Select(target => target.AccessorOwner)
+                    .OfType<IProperty>());
+        var notShownAsAttribute = attributeUses == 0 ? "" : "\n" + NotShownAsAttribute(attributeUses);
         if (result.Calls.Count == 0 && result.Shortfalls.Count == 0)
             return ListOutput.Header(0, Call, "to " + subject) + routes + notShownAsAttribute;
 
@@ -164,13 +188,21 @@ public static class CallSiteReport
     /// Throws for <paramref name="nonDefaultOnly"/> without <paramref name="parameterName"/>,
     /// which it compares the argument for, before any lookup answers for the method.
     /// </summary>
-    private static void RequireParameterName(string parameterName, bool nonDefaultOnly)
+    public static void RequireParameterName(string parameterName, bool nonDefaultOnly)
     {
         if (nonDefaultOnly && string.IsNullOrEmpty(parameterName))
             throw new ArgumentException(
                 $"{ParameterNames.NonDefaultOnly} needs {ParameterNames.ParameterName}: it compares the argument " +
                 "passed for that parameter with the parameter's default.");
     }
+
+    /// <summary>
+    /// The line that counts <paramref name="uses"/>, one or more uses of a constructor or a
+    /// setter as an attribute, which pass arguments without a call.
+    /// </summary>
+    public static string NotShownAsAttribute(int uses) =>
+        $"Not shown: {AttributeUse.Count(uses)} as an attribute; " +
+        $"{AnalysisKind.UsedBy.ToSchemaName()} lists {(uses == 1 ? "it" : "them")}";
 
     private static CallSiteFinder.Argument ArgumentFor(CallSiteFinder.CallSite call, string parameterName) =>
         call.Arguments.First(argument => argument.Parameter.Name == parameterName);

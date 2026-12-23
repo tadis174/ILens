@@ -29,7 +29,7 @@ namespace ILens;
 /// is the one case where C# writes no accessibility at all.</para>
 /// </summary>
 /// <remarks>
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: TypeSystemAstBuilder's
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: TypeSystemAstBuilder's
 /// GetMemberModifiers writes <c>override</c> from IsOverride, which reads the flags alone, and
 /// <c>virtual</c> only where IsVirtual holds, which needs the new-slot flag, and writes no
 /// accessibility for an explicit implementation; CSharpDecompiler.DoDecompile of a method takes

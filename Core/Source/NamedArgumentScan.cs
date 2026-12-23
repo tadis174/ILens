@@ -175,6 +175,7 @@ public sealed class NamedArgumentScan
         (IMember Declared, bool Stopped, IType Unread, IType BelowUnread) found;
         try
         {
+            Decoding.CheckRow(_references, attributeClass);
             found = TypeWalker.FindSetByName(_references.ResolveType(attributeClass, default), name, _isTheClass);
         }
         // A class that cannot be decoded (Decoding), such as one whose type arguments ILSpy's

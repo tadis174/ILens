@@ -57,7 +57,7 @@ internal static class BrokenBodies
     /// stops with an exception.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>ILParser.SkipOperand</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>ILParser.SkipOperand</c>
     /// moves to the end of the code without an exception where an operand runs past it, so the
     /// operand's size is checked here; <c>ILOpCodeExtensions.GetOperandType</c> answers 255 for an
     /// opcode it does not know, which <see cref="SizeOf"/> reads as one without an operand, as
@@ -87,7 +87,7 @@ internal static class BrokenBodies
     /// The size of an operand of <paramref name="type"/>, other than a switch's, as ILSpy's
     /// internal <c>ILParser.OperandSize</c> gives it.
     /// </summary>
-    private static int SizeOf(OperandType type) => type switch
+    internal static int SizeOf(OperandType type) => type switch
     {
         OperandType.I8 or OperandType.R => 8,
         OperandType.BrTarget or OperandType.Field or OperandType.I or OperandType.Method or OperandType.Sig

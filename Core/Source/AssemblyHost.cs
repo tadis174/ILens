@@ -61,6 +61,11 @@ public sealed class AssemblyHost : IDisposable
     // the first answer that needs them; guarded by _decompilerLock.
     private IReadOnlySet<MethodDefinitionHandle> _bodiesBreakingOff;
 
+    // The methods whose code or signature names an array of a rank the runtime refuses (see
+    // NotCheckedRefusedRanks); read at the first answer that needs them; guarded by
+    // _decompilerLock.
+    private IReadOnlySet<MethodDefinitionHandle> _refusedRanks;
+
     // The member reference rows the scans read each method from whose keyword is unknown (see
     // LibrariesOfCalls); thread-safe on its own.
     private readonly CallRows _calls = new();
@@ -188,10 +193,10 @@ public sealed class AssemblyHost : IDisposable
         // Wait for the assembly to load and get its type system
         // (LoadedAssembly loads asynchronously). A file that is no .NET assembly gets a sentence
         // saying so rather than the exception of the library that reads it.
-        // Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: SingleFileBundle finds a
+        // Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: SingleFileBundle finds a
         // single-file bundle by its signature, and PEFile throws MetadataFileNotSupportedException
         // for a PE or object file without .NET metadata, a file of 64 zero bytes included.
-        // Library behavior, read in ICSharpCode.ILSpyX 11.2.0.10050: the load task throws
+        // Library behavior, read in ICSharpCode.ILSpyX 11.3.0.10298: the load task throws
         // MetadataFileNotSupportedException for a PE file without .NET metadata, and reads a file no
         // loader takes, one that does not begin with 'MZ' included, as such a PE file; it throws
         // BadImageFormatException for a format it does not read, loads a single-file bundle or a ZIP
@@ -225,9 +230,9 @@ public sealed class AssemblyHost : IDisposable
                 ? NotAnAssembly("it holds metadata alone, as a program database does")
                 : new InvalidOperationException($"Failed to load type system from {AssemblyPath}."));
 
-        // Build the decompiler separately (for C# output — needs full resolver).
-        // _peFile is the assembly as ILSpyX loaded it, whose metadata and method bodies
-        // the scanners read directly.
+        // _peFile is the assembly as ILSpyX loaded it, whose metadata and method bodies the
+        // scanners read directly and over which the decompiler is built below, a Windows Runtime
+        // file excepted.
         _peFile = _loadedAssembly.GetMetadataFileOrNull() as PEFile
             ?? throw new InvalidOperationException(
                 $"Failed to load PE file from {AssemblyPath}.");
@@ -274,7 +279,22 @@ public sealed class AssemblyHost : IDisposable
         // A host that fails to be built is never closed, so the libraries it holds are let go here.
         try
         {
-            _decompiler = DecompilerSteps.AddTo(new CSharpDecompiler(AssemblyPath, _references, _settings));
+            // Built over the file the host has read, so that the file is read once and the type
+            // system and the decompiler hold the same build. A Windows Runtime file is read again
+            // with the projections the decompiler writes it with, which ILSpyX's list does not
+            // apply, so that ILens's own type system keeps the file's raw types.
+            // Library behavior, read in ICSharpCode.ILSpyX 11.3.0.10298 and ICSharpCode.Decompiler
+            // 11.3.0.10298: AssemblyListManager's ApplyWinRTProjections is false unless set, while
+            // CSharpDecompiler's constructor from a path projects as ApplyWindowsRuntimeProjections
+            // says, true by default; built over the list's file, decompile of a type of
+            // Windows.Storage.winmd wrote the raw Windows Runtime interfaces in place of
+            // IReadOnlyList<T>. A reader made without projections reports every file's
+            // MetadataKind as Ecma335, so the file is told by its metadata version text, which
+            // names WindowsRuntime, as System.Reflection.Metadata tells it with projections.
+            _decompiler = DecompilerSteps.AddTo(
+                _peFile.Metadata.MetadataVersion.Contains("WindowsRuntime", StringComparison.Ordinal)
+                    ? new CSharpDecompiler(AssemblyPath, _references, _settings)
+                    : new CSharpDecompiler(_peFile, _references, _settings));
         }
         catch
         {
@@ -424,7 +444,7 @@ public sealed class AssemblyHost : IDisposable
     /// property is rarer than one written with the keyword, and either way the backing field shows.
     /// AlwaysMoveInitializer, which would turn that store into an initializer, stays unset: the
     /// comparison's counts favored the keyword with it off.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: C# 14 is the latest
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: C# 14 is the latest
     /// language version, SetLanguageVersion switches these features on from C# 12, 13 and 14, and
     /// with the field keyword on, a store to a static property's backing field in a static
     /// constructor keeps the field where it does not become an initializer
@@ -540,10 +560,15 @@ public sealed class AssemblyHost : IDisposable
     /// number.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the decompiler's type system
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the decompiler's type system
     /// holds a MetadataModule for each reference the search loaded and none for one it did not,
     /// and the decompiler writes such a reference's types as unknown and its enum values as numbers.
-    /// The case: CSharpVerdictTests.ABuildThatLacksALibraryItsCodeUses_KeepsBodies_AndTheAnswersNameTheLibrary.
+    /// It also asks the reference search for the references of every library it loaded, and of
+    /// theirs, into ReferenceClosure, which nothing in the decompiler reads; the modules come from
+    /// the first round alone. That costs ILens the files the search loads for them: four calls on
+    /// ICSharpCode.ILSpyX.dll and ILens.dll of the Release build folder loaded 92 more
+    /// libraries and ended at 140 MB of private bytes against 116 MB with 11.2, on 2026-12-22. The
+    /// case: CSharpVerdictTests.ABuildThatLacksALibraryItsCodeUses_KeepsBodies_AndTheAnswersNameTheLibrary.
     /// </remarks>
     public IReadOnlyList<string> NotLoaded(IReadOnlySet<string> assemblies)
     {
@@ -574,7 +599,7 @@ public sealed class AssemblyHost : IDisposable
     /// not count. Read without <c>_decompilerLock</c>, as <see cref="ReadExternalBases"/> is.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: MetadataModule.GetTypeDefinition
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: MetadataModule.GetTypeDefinition
     /// follows a type forwarder and gives the object the module it forwards to gives, so one class is
     /// one object however many modules lead to it, while two classes of one name are two. The case:
     /// a .NET Standard mod's TypeByName of List`1, System.Environment or System.Int32, which
@@ -601,7 +626,7 @@ public sealed class AssemblyHost : IDisposable
     public (IReadOnlyList<TypeUsageScanner.ReferencedMember> Members, IReadOnlyList<string> SetByName)
         ReferencedMembersOf(SymbolResolver.ExternalTypeName type) =>
         ScanReferences(type, scan => (scan.ReferencedMembers(),
-            (IReadOnlyList<string>)[.. scan.SetByName.Members().Select(member => member.Name)]));
+            (IReadOnlyList<string>)[.. scan.MembersSetByName().Select(member => member.Name)]));
 
     /// <summary>A type of the inspected assembly as the decompiler's type system sees it.</summary>
     private ITypeDefinition DecompilerCounterpartOf(ITypeDefinition type) =>
@@ -630,7 +655,7 @@ public sealed class AssemblyHost : IDisposable
     /// struct to a method without constraints, which C# does not, leaves a type parameter the
     /// receiver does not name unbound, so a constraint naming one fails, and fits a generic type
     /// asked without type arguments only where every construction of it fits.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: CSharpConversions'
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: CSharpConversions'
     /// IsImplicitSpanConversion and TypeInference's span rules ask the compilation's
     /// TypeSystemOptions for FirstClassSpanTypes, which DecompilerTypeSystem takes from the
     /// settings it is built with, while CallBuilder writes AsSpan away by the settings' own
@@ -651,7 +676,7 @@ public sealed class AssemblyHost : IDisposable
         // Circle.Unit() for a block for IShape, and through a type that satisfies the constraints of
         // a receiver that is a type parameter, read with the type in that parameter's place
         // (measured on 2026-12-11 with SDK 10.0.404).
-        // Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: OverloadResolution's
+        // Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: OverloadResolution's
         // public ValidateConstraints checks a type argument against a type parameter's constraints
         // with the substitution given. The case: Decompile_ThroughTheExtendedType_NamesWhatABlockHolds
         // in ExtensionBlockTests, whose Least<T>() for any struct Gauge does not fit.
@@ -662,7 +687,7 @@ public sealed class AssemblyHost : IDisposable
                     parameter, counterpart, new TypeParameterSubstitution(null,
                         extension.TypeParameters.Select(other => other.Index == parameter.Index ? counterpart : (IType)other).ToList())),
                 var blockReceiver => blockReceiver.GetDefinition() is { } receiverDefinition
-                    && counterpart.GetAllBaseTypes().Any(baseType => receiverDefinition.Equals(baseType.GetDefinition())),
+                    && Decoding.Walked(counterpart.GetAllBaseTypes()).Any(baseType => receiverDefinition.Equals(baseType.GetDefinition())),
             };
         // C# 14 converts a string to ReadOnlySpan<char> for a receiver. It infers no type argument
         // from the string, but a generic method takes it from its other arguments or as written,
@@ -773,10 +798,12 @@ public sealed class AssemblyHost : IDisposable
     /// call's argument or a constant, comes from AstNode.ToString and folds its line ends.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: TextWriterTokenWriter and
-    /// PlainTextOutput end a line through the writer's WriteLine, so its NewLine decides, while a
-    /// comment's own text is written as it stands. DecompileAsString makes a StringWriter of its
-    /// own, so it is not used. The case: LineEndTests, and the raw comparison of 3,155 answers on
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: TextWriterTokenWriter and
+    /// PlainTextOutput end a line through the writer's WriteLine, so its NewLine decides. A
+    /// comment's own text is written with a carriage return, a line feed, U+0085, U+2028, U+2029
+    /// and an escape character escaped in a line comment, and with an escape character and the
+    /// end of a block comment escaped in a block comment, so it ends no line of its own.
+    /// DecompileAsString makes a StringWriter of its own, so it is not used. The case: LineEndTests, and the raw comparison of 3,155 answers on
     /// 2026-11-08 that found no carriage return left.
     /// </remarks>
     internal static StringWriter CodeWriter() => new() { NewLine = "\n" };
@@ -798,7 +825,7 @@ public sealed class AssemblyHost : IDisposable
     /// an empty answer.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: DoDecompileTypes, behind
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: DoDecompileTypes, behind
     /// DecompileType, leaves out a type MemberIsHidden hides and a <c>&lt;Module&gt;</c> without
     /// members, and Decompile with the type's handle writes it through DoDecompile without that
     /// check and without its namespace. DoDecompile still leaves out the members MemberIsHidden
@@ -849,7 +876,7 @@ public sealed class AssemblyHost : IDisposable
     /// generated it. Thread-safe.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: DecompileType
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: DecompileType
     /// decompiles the outermost type of the name it is given, through
     /// DoDecompileTypes, which leaves out a type MemberIsHidden hides; Decompile with a type's
     /// handle decompiles that type alone through DoDecompile, without that check. Alone, the
@@ -922,7 +949,7 @@ public sealed class AssemblyHost : IDisposable
     /// as a field-like event or a property written with <c>=&gt;</c> does, the accessor is
     /// decompiled on its own: it comes back as a bare <see cref="Accessor"/> node, which is put
     /// into the slot its kind names, of a property or event declaration written the same way.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the output visitor writes
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the output visitor writes
     /// an accessor's keyword (get, set, init, add, remove) from the slot the node holds in its
     /// property or event, not from its kind, so a bare one prints as its modifiers and body alone;
     /// the transforms that write <c>field</c> and an auto-property run on a whole property
@@ -1171,11 +1198,11 @@ public sealed class AssemblyHost : IDisposable
     /// case: CallSites_OfTheCompilersInlineArrayHelper_ListsEveryCall in LanguageVersionTests.
     /// C# 14's extension members stay on, since a call to one is written as a static call all the
     /// same.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the call builder writes an
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the call builder writes an
     /// extension call where the method is an extension method in the type system it reads
     /// (<c>CallBuilder.TryUseExtensionMethodSyntax</c>). The case:
     /// FindCallSites_OnAnExtensionMethod_WritesEachCallInItsStaticForm in CallSiteTests.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: with <c>ExtensionMethods</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: with <c>ExtensionMethods</c>
     /// off, a call to a C# 14 extension member, static or instance, is written as a static call.
     /// The case: the callers of get_ForwardingFunction(Option) of
     /// Microsoft.DotNet.Cli.CommandLine.ForwardedOptionExtensions in the .NET 10 SDK.
@@ -1184,20 +1211,69 @@ public sealed class AssemblyHost : IDisposable
         IEntity entity)
     {
         lock (_decompilerLock)
+            return PositionalDecompiler().Decompile(entity.MetadataToken);
+    }
+
+    /// <summary>
+    /// The decompiler <see cref="DecompileWithPositionalArguments"/> writes with, built on first
+    /// use. Called under <c>_decompilerLock</c>.
+    /// </summary>
+    private CSharpDecompiler PositionalDecompiler()
+    {
+        if (_positionalDecompiler is null)
         {
-            if (_positionalDecompiler is null)
-            {
-                var settings = CreateSettings();
-                settings.NamedArguments = false;
-                settings.NonTrailingNamedArguments = false;
-                settings.ExtensionMethods = false;
-                settings.ParamsCollections = false;
-                settings.InlineArrays = false;
-                var typeSystem = new DecompilerTypeSystem(_peFile, new LoadedReferences(_decompiler.TypeSystem), settings);
-                _positionalDecompiler = DecompilerSteps.AddTo(new CSharpDecompiler(typeSystem, settings));
-            }
-            return _positionalDecompiler.Decompile(entity.MetadataToken);
+            var settings = CreateSettings();
+            settings.NamedArguments = false;
+            settings.NonTrailingNamedArguments = false;
+            settings.ExtensionMethods = false;
+            settings.ParamsCollections = false;
+            settings.InlineArrays = false;
+            var typeSystem = new DecompilerTypeSystem(_peFile, new LoadedReferences(_decompiler.TypeSystem), settings);
+            _positionalDecompiler = DecompilerSteps.AddTo(new CSharpDecompiler(typeSystem, settings));
         }
+        return _positionalDecompiler;
+    }
+
+    /// <summary>
+    /// For the methods of other assemblies that <paramref name="rows"/>, member reference rows
+    /// of this assembly, name, the key each row stands under, as the syntax trees of
+    /// <see cref="DecompileWithPositionalArguments"/> name them: a method of such a tree that one
+    /// of the rows resolves to in that tree's type system gives the row's key, and any other
+    /// method a nil handle. Thread-safe.
+    /// </summary>
+    /// <remarks>
+    /// A tree names such a method through the type system that resolved the row of its call, so
+    /// the rows are resolved in that one, and a method is known by its declaration's type, name,
+    /// type parameter count, parameter and return types rather than by its object, which a
+    /// call resolves in the generic context of the method that makes it.
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the rows of one method on
+    /// two constructions of its generic type give one key, whether or not the library was found.
+    /// The case: Gadget&lt;&gt;.Add in CallSites_OnAMethodOfAnotherAssembly_ListsEachCallWithItsArguments
+    /// in ExternalCallSiteTests.
+    /// </remarks>
+    public Func<IMethod, EntityHandle> KeysOfCalled(IReadOnlyDictionary<EntityHandle, EntityHandle> rows)
+    {
+        var keys = new Dictionary<string, EntityHandle>(StringComparer.Ordinal);
+        lock (_decompilerLock)
+        {
+            var module = (MetadataModule)PositionalDecompiler().TypeSystem.MainModule;
+            foreach (var (row, key) in rows)
+            {
+                if (Decoding.OrNull(module, row, () => module.ResolveMethod(row, default)) is { } method)
+                    keys.TryAdd(CalledKey(method), key);
+            }
+        }
+        return method => keys.GetValueOrDefault(CalledKey(method));
+    }
+
+    /// <summary>What <see cref="KeysOfCalled"/> knows a method of another assembly by.</summary>
+    private static string CalledKey(IMethod method)
+    {
+        var declaration = (IMethod)method.MemberDefinition;
+        var type = declaration.DeclaringType is ParameterizedType constructed ? constructed.GenericType : declaration.DeclaringType;
+        return $"{type.ReflectionName}::{declaration.Name}`{declaration.TypeParameters.Count}(" +
+            string.Join(",", declaration.Parameters.Select(parameter => parameter.Type.ReflectionName)) +
+            $"){declaration.ReturnType.ReflectionName}";
     }
 
     /// <summary>
@@ -1254,6 +1330,26 @@ public sealed class AssemblyHost : IDisposable
         {
             var module = (MetadataModule)TypeSystem.MainModule;
             return BodiesNaming(targets, opCode => opCode is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj, slots)
+                .Select(found => (module.GetDefinition(found.Body), found.Target, found.Count))
+                .ToList();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="CountCallsTo"/> for methods of other assemblies, each of
+    /// <paramref name="targets"/> known by its key and named by the member reference rows that
+    /// <paramref name="rows"/> maps to that key: an instruction that names one of the rows, also
+    /// as an instance of a generic method, counts as a call to its key's target. A call through a
+    /// slot is counted under the declaration it names, since the slot's other declarations are
+    /// in another assembly. Thread-safe.
+    /// </summary>
+    public IReadOnlyList<(IMethod Method, IMethod Target, int Calls)> CountCallsThrough(
+        IReadOnlyDictionary<EntityHandle, IMethod> targets, IReadOnlyDictionary<EntityHandle, EntityHandle> rows)
+    {
+        lock (_decompilerLock)
+        {
+            var module = (MetadataModule)TypeSystem.MainModule;
+            return BodiesNaming(targets, opCode => opCode is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj, [], rows)
                 .Select(found => (module.GetDefinition(found.Body), found.Target, found.Count))
                 .ToList();
         }
@@ -1327,9 +1423,20 @@ public sealed class AssemblyHost : IDisposable
     /// </para>
     /// </remarks>
     private List<(MethodDefinitionHandle Body, IMethod Target, int Count)> BodiesNaming(
-        IReadOnlyCollection<IMethod> targets, Func<ILOpCode, bool> isUse, IReadOnlyCollection<IMethod> slots)
+        IReadOnlyCollection<IMethod> targets, Func<ILOpCode, bool> isUse, IReadOnlyCollection<IMethod> slots) =>
+        BodiesNaming(targets.ToDictionary(t => t.MetadataToken), isUse, slots);
+
+    /// <summary>
+    /// <see cref="BodiesNaming(IReadOnlyCollection{IMethod}, Func{ILOpCode, bool}, IReadOnlyCollection{IMethod})"/>
+    /// for targets known by a key each, <paramref name="targetsByToken"/>: a method's own token
+    /// for a method of this assembly, and for a method of another one the key that
+    /// <paramref name="rows"/> maps each member reference row naming it to.
+    /// </summary>
+    private List<(MethodDefinitionHandle Body, IMethod Target, int Count)> BodiesNaming(
+        IReadOnlyDictionary<EntityHandle, IMethod> targetsByToken, Func<ILOpCode, bool> isUse,
+        IReadOnlyCollection<IMethod> slots, IReadOnlyDictionary<EntityHandle, EntityHandle> rows = null)
     {
-        var targetsByToken = targets.ToDictionary(t => t.MetadataToken);
+        var targets = targetsByToken.Values;
         var targetNames = targets.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         var slotTokens = slots.Select(slot => slot.MetadataToken).ToHashSet();
         var slotNames = slots.Select(slot => slot.Name).ToHashSet(StringComparer.Ordinal);
@@ -1418,6 +1525,8 @@ public sealed class AssemblyHost : IDisposable
                         return Booked(operand, virtualUse);
                     case HandleKind.MethodSpecification:
                         return TargetOf(metadata.GetMethodSpecification((MethodSpecificationHandle)operand).Method, virtualUse);
+                    case HandleKind.MemberReference when rows is not null:
+                        return rows.GetValueOrDefault(operand);
                     case HandleKind.MemberReference:
                         if (!named.TryGetValue(operand, out var definition))
                             named[operand] = definition = DefinitionNamed(operand);
@@ -1477,7 +1586,7 @@ public sealed class AssemblyHost : IDisposable
         {
             var name = metadata.GetString(metadata.GetMemberReference((MemberReferenceHandle)reference).Name);
             return targetNames.Contains(name)
-                && Decoding.OrNull(() => (module.ResolveEntity(reference, default) as IMember)?.MemberDefinition)
+                && Decoding.OrNull(module, reference, () => (module.ResolveEntity(reference, default) as IMember)?.MemberDefinition)
                     is { } resolved
                 && resolved.ParentModule == module
                 && resolved.MetadataToken.Kind == HandleKind.MethodDefinition
@@ -1688,12 +1797,14 @@ public sealed class AssemblyHost : IDisposable
     /// (<see cref="DependencyManifest.LeadsOut"/>); the question is an error that says why.
     /// </para>
     /// <para>
-    /// Library behavior, read in ICSharpCode.ILSpyX 11.2.0.10050: AnalyzerScope.ConstructTypeSystem
+    /// Library behavior, read in ICSharpCode.ILSpyX 11.3.0.10298: AnalyzerScope.ConstructTypeSystem
     /// builds a type system over LoadedAssembly.GetAssemblyResolver with loadOnDemand false, whose
     /// MyAssemblyResolver asks GetUniversalResolver, a UniversalAssemblyResolver built with the
     /// assembly's file name, for every reference (FindAssemblyFile) and asks File.Exists of every
-    /// module it combines with the assembly's folder (ResolveModuleAsync); it opens no file that
-    /// is not loaded already. The case: ReferenceBoundsTests.
+    /// module it combines with the assembly's folder (ResolveModuleAsync), except a module name
+    /// that holds '/', '\' or ':'; it opens no file that is not loaded already. The type system
+    /// asks it for the references of the references too (ReferenceClosure, see NotLoaded). The
+    /// case: ReferenceBoundsTests.
     /// </para>
     /// </remarks>
     public IReadOnlyList<ISymbol> RunAnalyzer(string header, ISymbol symbol, string analyzerName = null,
@@ -1831,13 +1942,41 @@ public sealed class AssemblyHost : IDisposable
         if (broken.Count == 0)
             return null;
         var found = (scope is null ? broken : scope.Where(broken.Contains)).Distinct().ToList();
-        if (found.Count == 0)
+        return found.Count == 0 ? null : NamedLine(found, shownApartAsIs, (names, methodsOnly) => ILens.BrokenBodies.Line(names, methodsOnly));
+    }
+
+    /// <summary>
+    /// The line that ends an answer which shows the code of <paramref name="scope"/>, methods of
+    /// this assembly, where some of it, or a method's own signature, names an array of a rank the
+    /// runtime refuses (<see cref="Decoding.MethodsNamingRefusedRanks"/>), or null where none
+    /// does. The decompiler writes such an array with the nearest rank the runtime takes, and
+    /// with no comment where the code only calls the array's constructor, so the code alone does
+    /// not show it. Methods are named as <see cref="NotCheckedBrokenBodies"/> names them with
+    /// shownApartAsIs. Thread-safe.
+    /// </summary>
+    public string NotCheckedRefusedRanks(IEnumerable<MethodDefinitionHandle> scope)
+    {
+        IReadOnlySet<MethodDefinitionHandle> refused;
+        lock (_decompilerLock)
+            refused = _refusedRanks ??= Decoding.MethodsNamingRefusedRanks(_peFile);
+        if (refused.Count == 0)
             return null;
+        var found = scope.Where(refused.Contains).Distinct().ToList();
+        return found.Count == 0 ? null : NamedLine(found, shownApartAsIs: true, Decoding.Line);
+    }
+
+    /// <summary>
+    /// <paramref name="line"/> for the methods <paramref name="found"/>, each named as the answers
+    /// name the members they list (<see cref="AttributeToSource"/>), distinct and sorted.
+    /// </summary>
+    private string NamedLine(IReadOnlyList<MethodDefinitionHandle> found, bool shownApartAsIs,
+        Func<IReadOnlyList<string>, bool, string> line)
+    {
         var module = (MetadataModule)TypeSystem.MainModule;
         var members = AttributeToSource(found.Select(handle => (ISymbol)module.GetDefinition(handle)).ToList(), shownApartAsIs);
         var name = ReferenceFormatter.NamesFor(members);
         var named = members.GroupBy(name).OrderBy(member => member.Key, StringComparer.Ordinal).ToList();
-        return ILens.BrokenBodies.Line(named.Select(member => member.Key).ToList(),
+        return line(named.Select(member => member.Key).ToList(),
             named.All(member => member.All(symbol => symbol is IMethod)));
     }
 
@@ -1888,7 +2027,7 @@ public sealed class AssemblyHost : IDisposable
     /// assembly does not define.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ReflectionDisassembler's
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: ReflectionDisassembler's
     /// DisassembleMethodHeader writes a type of another assembly with that assembly's name in
     /// brackets before it, as the body's disassembly does. The case:
     /// CSharpVerdictTests.ABuildThatLacksALibraryItsCodeUses_KeepsBodies_AndTheAnswersNameTheLibrary,
@@ -2011,7 +2150,7 @@ public sealed class AssemblyHost : IDisposable
     /// <c>&lt;&gt;c</c> gets all of that class's lambdas. With an ILSpy whose map has none of
     /// these faults, <see cref="AttributeToSource"/> and <see cref="FindUsedSymbols"/> can take
     /// a method's parts from that map and this reading can go.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>ReadCodeMappingInfo</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>ReadCodeMappingInfo</c>
     /// reads as it did in 9.1.0.7988, where the faults were measured. The cases: GenericShapeTests.
     /// </para>
     /// <para>
@@ -2073,7 +2212,7 @@ public sealed class AssemblyHost : IDisposable
     /// (<see cref="ReferenceFormatter.FormatTypeRef(IType)"/> says why they are written).
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the decompiler's type system
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the decompiler's type system
     /// reads a parameter of C++/CLI's <c>modopt(IsConst)</c> as the type without it, while
     /// ILSpyX's LoadedAssembly builds ILens's own with KeepModifiers;
     /// FrameworkTests.Uses_WritesACPlusPlusFunctionWithItsParametersMarkers_AsFindMethodsDoes
@@ -2588,7 +2727,7 @@ public sealed class AssemblyHost : IDisposable
     /// test goes by this shape, not by the method's name. Where it and ILSpy's ever disagree,
     /// <c>call_sites</c> shows it: the calls counted and the calls found in the decompiled code
     /// then differ.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>ProxyCallReplacer</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>ProxyCallReplacer</c>
     /// tests a method as described. The cases: BaseCallTests.
     /// </para>
     /// </remarks>
@@ -3090,7 +3229,7 @@ public sealed class AssemblyHost : IDisposable
                 continue;
             if (TypeWalker.PassedOver(type, out var cause))
                 passedOver.TryAdd(cause.ReflectionName, UnreadBase.Undecodable(cause));
-            else if (type.GetAllBaseTypeDefinitions().Any(b => b.ReflectionName == target))
+            else if (Decoding.Walked(type.GetAllBaseTypeDefinitions()).Any(b => b.ReflectionName == target))
                 results.Add(type);
         }
         return (results, [.. passedOver.Values]);
@@ -3165,7 +3304,7 @@ public sealed class AssemblyHost : IDisposable
             }
             // Equals, not ==: the type system hands out a new object for the same type.
             if (type.Equals(declaring)
-                || !type.GetNonInterfaceBaseTypes().Any(baseType => declaring.Equals(baseType.GetDefinition())))
+                || !Decoding.Walked(type.GetNonInterfaceBaseTypes()).Any(baseType => declaring.Equals(baseType.GetDefinition())))
                 continue;
 
             results.AddRange(MembersOfKind(type, asked)
@@ -3258,6 +3397,7 @@ public sealed class AssemblyHost : IDisposable
                     return false;
                 try
                 {
+                    Decoding.CheckRow(module, token);
                     return module.ResolveEntity(token, default) is IField resolved
                         && resolved.MemberDefinition.MetadataToken == definition
                         && resolved.ParentModule == module;
@@ -3309,6 +3449,68 @@ public sealed class AssemblyHost : IDisposable
     }
 
     /// <summary>
+    /// What carries an attribute of the class <paramref name="isTheClass"/> knows by name that the
+    /// compiler stores outside the attribute rows (<see cref="CompilerStoredAttributes"/>).
+    /// Thread-safe — resolves metadata through the type system, so the call serializes against
+    /// the decompiler through <c>_decompilerLock</c>.
+    /// </summary>
+    public CompilerStoredAttributes.Found FindStoredAttributes(Func<FullTypeName, bool> isTheClass)
+    {
+        lock (_decompilerLock)
+        {
+            return CompilerStoredAttributes.Of((MetadataModule)TypeSystem.MainModule, isTheClass);
+        }
+    }
+
+    /// <summary>
+    /// What carries such an attribute that was given a value of the enum <paramref name="isTheEnum"/>
+    /// knows by name (<see cref="CompilerStoredAttributes.GivenTheEnum"/>). Thread-safe, as
+    /// <see cref="FindStoredAttributes"/> is.
+    /// </summary>
+    public CompilerStoredAttributes.Found FindStoredEnumUses(Func<FullTypeName, bool> isTheEnum)
+    {
+        lock (_decompilerLock)
+        {
+            return CompilerStoredAttributes.GivenTheEnum((MetadataModule)TypeSystem.MainModule, isTheEnum);
+        }
+    }
+
+    /// <summary>
+    /// The classes of the security attributes the assembly carries that are the class
+    /// <paramref name="isTheClass"/> knows by name or derive from it, as an answer names a type:
+    /// each can set a member that class declares. A class that was not found, or whose base types
+    /// cannot be decoded, counts as deriving from the two classes of the framework that security
+    /// attributes derive from. Thread-safe, as <see cref="FindStoredAttributes"/> is.
+    /// </summary>
+    public IReadOnlyList<string> SecurityAttributesWithMembersOf(Func<FullTypeName, bool> isTheClass)
+    {
+        lock (_decompilerLock)
+        {
+            return [.. CompilerStoredAttributes.SecurityClasses(TypeSystem.MainModule.MetadataFile.Metadata)
+                .Select(name => new FullTypeName(name))
+                .Where(name => isTheClass(name) || Derives(name))
+                .Select(ReferenceFormatter.FormatTypeName)
+                .Order(StringComparer.Ordinal)];
+        }
+
+        bool Derives(FullTypeName name)
+        {
+            try
+            {
+                if (_decompiler.TypeSystem.FindType(name).GetDefinition() is { } found)
+                    return Decoding.Walked(found.GetAllBaseTypeDefinitions())
+                        .Any(baseType => isTheClass(baseType.FullTypeName));
+            }
+            catch (Exception e) when (Decoding.Failed(e))
+            {
+                // Its base types are as unknown as those of a class that was not found.
+            }
+            return isTheClass(new FullTypeName("System.Security.Permissions.SecurityAttribute"))
+                || isTheClass(new FullTypeName("System.Security.Permissions.CodeAccessSecurityAttribute"));
+        }
+    }
+
+    /// <summary>
     /// What carries the attributes applied through <paramref name="constructor"/>, a constructor
     /// this assembly defines (<see cref="AttributeCarriers.AppliedThrough"/>). Applying an
     /// attribute uses one of its constructors, and no method body shows that use. Thread-safe —
@@ -3354,9 +3556,14 @@ public sealed class AssemblyHost : IDisposable
         {
             if (NamedArgumentsFor(member) is not { } scan)
                 return ([], []);
+            var module = (MetadataModule)TypeSystem.MainModule;
             var key = NamedArgumentScan.KeyOf(member);
-            return (AttributeCarriers.Of((MetadataModule)TypeSystem.MainModule, scan.Sets(key)).ToList(),
-                scan.UndecidedOn(key));
+            // An attribute stored outside the attribute rows sets fields of its own class.
+            var stored = CompilerStoredAttributes
+                .Of(module, member.MemberDefinition.DeclaringTypeDefinition.FullTypeName.Equals)
+                .Carriers.Where(attribute => attribute.Sets?.Contains(key) == true)
+                .Select(attribute => attribute.Carrier);
+            return ([.. AttributeCarriers.Of(module, scan.Sets(key)), .. stored], scan.UndecidedOn(key));
         }
     }
 
@@ -3413,9 +3620,9 @@ public sealed class AssemblyHost : IDisposable
     /// <summary>
     /// Release every file this host opened: each assembly in ILSpyX's list, read whole into
     /// memory, which is the inspected one alone, since the ILSpyX analyzers ILens runs look a
-    /// reference up in the list without loading it; the decompiler's own copy of the inspected
-    /// assembly; and each referenced assembly the decompiler resolved, or the host's hold on it
-    /// where it lies under an allowed root (<see cref="ReferenceImages"/>). Called by
+    /// reference up in the list without loading it, and over which the decompiler is built; the
+    /// decompiler's own copy of a Windows Runtime file; and each referenced assembly the
+    /// decompiler resolved, or the host's hold on it where it lies under an allowed root (<see cref="ReferenceImages"/>). Called by
     /// <see cref="AssemblyHostRegistry"/> once it closes the host, which it does only while no
     /// call holds it. Idempotent — a second Dispose call is a no-op.
     /// Calling tool methods on a disposed host is a programming error.
@@ -3428,7 +3635,8 @@ public sealed class AssemblyHost : IDisposable
             _disposed = true;
             foreach (var assembly in _assemblyList.GetAssemblies())
                 (assembly.GetMetadataFileOrNull() as IDisposable)?.Dispose();
-            (_decompiler.TypeSystem.MainModule.MetadataFile as IDisposable)?.Dispose();
+            if (_decompiler.TypeSystem.MainModule.MetadataFile != _peFile)
+                (_decompiler.TypeSystem.MainModule.MetadataFile as IDisposable)?.Dispose();
             _references.Dispose();
         }
     }
@@ -3448,7 +3656,7 @@ public sealed class AssemblyHost : IDisposable
     /// place of it, that file is taken instead.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: UniversalAssemblyResolver
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: UniversalAssemblyResolver
     /// opens a file it resolves through a FileStream that shares the file for reading alone, under
     /// a PEFile with PEStreamOptions.Default, which keeps the stream open for lazy reads, as Load
     /// here does, so such a file stays open until the host is closed, and Windows refuses to write
@@ -3636,7 +3844,7 @@ public sealed class AssemblyHost : IDisposable
     /// game that runs on .NET do; for an assembly that references no System.Runtime,
     /// System.Private.CoreLib.dll alone.
     ///
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050:
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
     /// for a .NET Core target UniversalAssemblyResolver looks in its search directories, the
     /// assembly's own and the allow-roots, before the installed shared runtime
     /// (DotNetCorePathFinder.TryResolveDotNetCore), and DotNetCorePathFinder.TryResolveDotNetCoreShared
@@ -3760,7 +3968,7 @@ public sealed class AssemblyHost : IDisposable
     /// the facades a library for .NET Standard brings.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: UniversalAssemblyResolver,
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: UniversalAssemblyResolver,
     /// running on .NET, ends ResolveInternal, which such a target takes, after the search
     /// directories, the .NET Framework's folder and the Global Assembly Cache, in
     /// <c>GetSharedFrameworkDirectory() ?? GetRuntimeDirectory()</c>: the folder ILens runs from

@@ -17,6 +17,9 @@
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
+    <!-- The compiler then writes the security attribute Framework.cs holds a second time. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS0618;SYSLIB0003</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

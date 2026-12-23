@@ -197,7 +197,7 @@ public static class CodeTextPass
     /// theirs.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: MemberIsHidden hides a nested
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: MemberIsHidden hides a nested
     /// type that it or the type around it marks [CompilerGenerated] and that implements
     /// IAsyncStateMachine (AsyncAwaitDecompiler.IsCompilerGeneratedStateMachine), which a task
     /// expression's state machine is, while the transform that writes an async method from such a
@@ -273,7 +273,7 @@ public static class CodeTextPass
         {
             // A declaration's first line is the least line on which one of its leaves, or one of
             // the comments that lead it, starts, and its last line is that of its last token.
-            // Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the comments the
+            // Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the comments the
             // decompiler writes above a declaration, its documentation and notes of its own, are
             // trivia that lead it, kept apart from its children, so that its descendants do not
             // reach them; the writer writes them once it has opened the declaration, before its
@@ -345,7 +345,7 @@ public static class CodeTextPass
     /// stay with the class.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: a block is an
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: a block is an
     /// ExtensionDeclaration among its class's members, without a symbol of its own, and each of
     /// its members carries the member of the compiler's grouping class, which the type system's
     /// ExtensionInfo maps to the method the compiler made of it (CSharpDecompiler.DoDecompile,

@@ -65,7 +65,13 @@ namespace ILens;
 /// only one the decompiler keeps (<see cref="NearestAccessor"/>). Only a call the tree carries
 /// no instruction for is read from its written form, as virtual unless it goes through
 /// <c>base.</c>: the getter an initializer calls to fill what a property holds,
-/// <c>P = { a }</c>.
+/// <c>P = { a }</c>, or what an indexer returns, <c>[i] = { a }</c>.
+///
+/// A method of another assembly is looked for through the member reference rows of the
+/// inspected assembly that name it: the IL count counts the instructions naming one of the rows,
+/// and the decompiled C# shows a call to the method one of them resolves to. Each call is booked
+/// under the declaration it names and shown with that declaration's parameters, whose names are
+/// empty where the other assembly was not read.
 /// </remarks>
 public static class CallSiteFinder
 {
@@ -116,12 +122,37 @@ public static class CallSiteFinder
     /// Every call to <paramref name="targets"/> in the assembly, ordered by caller and, within
     /// a caller, by position in its decompiled source.
     /// </summary>
-    public static Result Find(AssemblyHost host, IReadOnlyList<IMethod> targets)
+    public static Result Find(AssemblyHost host, IReadOnlyList<IMethod> targets) => Find(host, targets, external: null);
+
+    /// <summary>
+    /// A method of another assembly that a call site search looks for: the method as the
+    /// host's decompiler reads it, and the member reference rows of the inspected assembly that
+    /// name it, by which both counts know it.
+    /// </summary>
+    public sealed record ExternalTarget(IMethod Method, IReadOnlyList<MemberReferenceHandle> Rows)
     {
+        /// <summary>The handle the counts book its calls under: its first row.</summary>
+        public EntityHandle Key => Rows[0];
+    }
+
+    /// <summary>
+    /// <see cref="Find(AssemblyHost, IReadOnlyList{IMethod})"/> for methods of another assembly,
+    /// <paramref name="targets"/>. Their calls are booked under the declaration each call names,
+    /// since a slot's other declarations are in another assembly.
+    /// </summary>
+    public static Result Find(AssemblyHost host, IReadOnlyList<ExternalTarget> targets) =>
+        Find(host, targets.Select(target => target.Method).ToList(), targets);
+
+    private static Result Find(AssemblyHost host, IReadOnlyList<IMethod> targets, IReadOnlyList<ExternalTarget> external)
+    {
+        // A target's token: its own for a method of this assembly, its key for one of another.
+        var keys = external?.ToDictionary(target => target.Method, target => target.Key, ReferenceEqualityComparer.Instance);
+        EntityHandle TokenOf(IMethod target) => keys is null ? target.MetadataToken : keys[target];
+
         // The declarations that introduced the targets' slots: a virtual call is counted under
         // the one whose slot it runs through. An override whose slot was introduced in another
         // assembly has none here, so the calls through that slot cannot be counted.
-        var slots = targets
+        List<IMethod> slots = external is not null ? [] : targets
             .Select(SymbolResolver.SlotDeclarationOf)
             .Where(SymbolResolver.IntroducesSlot)
             .DistinctBy(slot => slot.MetadataToken)
@@ -130,7 +161,22 @@ public static class CallSiteFinder
         var overridden = slots
             .Where(slot => !targets.Any(target => target.MetadataToken == slot.MetadataToken))
             .ToDictionary(slot => slot.MetadataToken);
-        var bodies = host.CountCallsTo([.. targets, .. overridden.Values], slots);
+        // For methods of another assembly, the key each row naming one stands under, and the key
+        // a method of a decompiled tree is known by, which is nil for any other method.
+        Dictionary<EntityHandle, EntityHandle> rows = null;
+        Func<IMethod, EntityHandle> calledKey = null;
+        IReadOnlyList<(IMethod Method, IMethod Target, int Calls)> bodies;
+        if (external is null)
+        {
+            bodies = host.CountCallsTo([.. targets, .. overridden.Values], slots);
+        }
+        else
+        {
+            rows = external.SelectMany(target => target.Rows.Select(row => ((EntityHandle)row, target.Key)))
+                .ToDictionary(entry => entry.Item1, entry => entry.Key);
+            bodies = host.CountCallsThrough(external.ToDictionary(target => target.Key, target => target.Method), rows);
+            calledKey = host.KeysOfCalled(rows);
+        }
         var sources = host.AttributeToSource(bodies.Select(body => (ISymbol)body.Method).ToList(), shownApartAsIs: true);
 
         // Several bodies can belong to one source member, such as a method and its lambdas.
@@ -142,11 +188,11 @@ public static class CallSiteFinder
             var member = (IEntity)sources[i];
             if (!expected.TryGetValue(member.MetadataToken, out var entry))
                 expected[member.MetadataToken] = entry = (member, new Dictionary<EntityHandle, int>());
-            var named = bodies[i].Target.MetadataToken;
+            var named = TokenOf(bodies[i].Target);
             entry.Calls[named] = entry.Calls.GetValueOrDefault(named) + bodies[i].Calls;
         }
 
-        var targetTokens = targets.Select(target => target.MetadataToken).ToHashSet();
+        var targetTokens = targets.Select(TokenOf).ToHashSet();
         var namedTokens = targetTokens.Concat(overridden.Keys).ToHashSet();
         var slotTokens = slots.Select(slot => slot.MetadataToken).ToHashSet();
         var calls = new List<CallSite>();
@@ -176,7 +222,7 @@ public static class CallSiteFinder
                 continue;
             }
 
-            var found = FindCalls(tree, member, namedTokens, targetTokens, slotTokens);
+            var found = FindCalls(tree, member, namedTokens, targetTokens, slotTokens, calledKey);
             calls.AddRange(found.Where(call => call.Call != null).Select(call => call.Call));
             foreach (var named in counts.Keys.Union(found.Select(call => call.Named)))
             {
@@ -196,12 +242,19 @@ public static class CallSiteFinder
     /// call to the declaration an overriding target overrides that does not reach the target.
     /// A virtual call is booked under the declaration that introduced its slot when that is one
     /// of <paramref name="slotTokens"/>, and any other call under the method it names, as the
-    /// count in the IL books them.
+    /// count in the IL books them. With <paramref name="calledKey"/> the targets are methods of
+    /// another assembly, which it gives the key of, and a call to one of them is booked under
+    /// the key of the method the call names and shown with that method's parameters.
     /// </summary>
     private static List<(EntityHandle Named, CallSite Call)> FindCalls(
         SyntaxTree tree, ISymbol caller, HashSet<EntityHandle> namedTokens, HashSet<EntityHandle> targetTokens,
-        HashSet<EntityHandle> slotTokens)
+        HashSet<EntityHandle> slotTokens, Func<IMethod, EntityHandle> calledKey)
     {
+        // The token a call of declaration is booked under: its own for a method of this
+        // assembly, and for one of another the key calledKey gives, nil where it gives none.
+        EntityHandle TokenOf(IMethod declaration) =>
+            InAssembly(declaration) ? (calledKey is null ? declaration.MetadataToken : default)
+            : calledKey?.Invoke(declaration) ?? default;
         var found = new List<(EntityHandle, CallSite)>();
         // The decompiler can copy an annotation onto a second node; it still stands for one call.
         var read = new HashSet<object>(ReferenceEqualityComparer.Instance);
@@ -239,12 +292,13 @@ public static class CallSiteFinder
             if (named is null)
                 return;
             var declaration = BookedUnder(named, exact);
-            if (!InAssembly(declaration) || !namedTokens.Contains(declaration.MetadataToken))
+            var token = TokenOf(declaration);
+            if (token.IsNil || !namedTokens.Contains(token))
                 return;
-            var target = exact
-                ? (targetTokens.Contains(declaration.MetadataToken) ? declaration : null)
+            var target = exact || calledKey is not null
+                ? (targetTokens.Contains(token) ? declaration : null)
                 : TargetReached(accessed, member => AccessorOfKind(member, declaration.AccessorKind), targetTokens);
-            found.Add((declaration.MetadataToken, target is null ? null : Site(target, shown, passed, expandedParams: false)));
+            found.Add((token, target is null ? null : Site(target, shown, passed, expandedParams: false)));
         }
 
         // Books a call of the method the code names, which can be an accessor the code names as
@@ -257,12 +311,13 @@ public static class CallSiteFinder
             bool expandedParams = false, IMethod named = null)
         {
             var declaration = BookedUnder(named ?? (exact ? method : SymbolResolver.SlotDeclarationOf(method)), exact);
-            if (!InAssembly(declaration) || !namedTokens.Contains(declaration.MetadataToken))
+            var token = TokenOf(declaration);
+            if (token.IsNil || !namedTokens.Contains(token))
                 return;
-            var callee = exact
-                ? (targetTokens.Contains(declaration.MetadataToken) ? declaration : null)
+            var callee = exact || calledKey is not null
+                ? (targetTokens.Contains(token) ? declaration : null)
                 : TargetReached(method, member => member as IMethod, targetTokens);
-            found.Add((declaration.MetadataToken, callee is null ? null : Site(callee, shown, passed, expandedParams)));
+            found.Add((token, callee is null ? null : Site(callee, shown, passed, expandedParams)));
         }
 
         // Marks the instruction behind a call that was read from its node's resolve result or
@@ -407,7 +462,11 @@ public static class CallSiteFinder
                 }
             }
 
-            if (node is ArrayInitializerExpression { Parent: ObjectCreateExpression or NamedExpression } filled)
+            // A collection initializer: of a new object, of what a property holds, P = { a }, or of
+            // what an indexer returns, [i] = { a }.
+            if (node is ArrayInitializerExpression filled
+                && (filled.Parent is ObjectCreateExpression or NamedExpression
+                    || filled.Parent is AssignmentExpression { Left: IndexerExpression index } && FilledEntry(index) is not null))
             {
                 var collection = filled.Parent.GetResolveResult().Type;
                 foreach (var entry in filled.Elements)
@@ -484,14 +543,14 @@ public static class CallSiteFinder
     /// call on the value the pattern tests.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>CallBuilder.Build</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>CallBuilder.Build</c>
     /// puts the instruction on what <c>HandleAccessorCall</c> builds, the access for a getter
     /// and the assignment for an accessor that returns nothing; <c>HandleCompoundAssignment</c>
     /// keeps only the getter's, as its target; <c>BuildArrayInitializerExpression</c> puts a
     /// setter's on its <c>NamedExpression</c>, an indexer's setter's on the assignment
     /// <c>BuildDictionaryInitializerExpression</c> builds for an index initializer's entry,
     /// and <c>MakeInitializerAssignment</c> none on the one of an entry that fills what a
-    /// property holds; <c>TranslatePattern</c> puts the pattern's instruction on the
+    /// property or an indexer holds; <c>TranslatePattern</c> puts the pattern's instruction on the
     /// <c>RecursivePatternExpression</c>, whose named arguments it writes one for each of the
     /// instruction's sub-patterns, in their order. The cases:
     /// CallSites_OnAnOverrideOfAnotherAssemblysMember_ListsEachCallOnce and
@@ -558,7 +617,7 @@ public static class CallSiteFinder
 
         var slot = SymbolResolver.SlotDeclarationOf(member);
         // The base types come with the type itself last.
-        foreach (var type in receiver.GetNonInterfaceBaseTypes().Reverse())
+        foreach (var type in Decoding.Walked(receiver.GetNonInterfaceBaseTypes()).Reverse())
         {
             if (type.GetDefinition() is not { } definition)
                 continue;
@@ -620,7 +679,7 @@ public static class CallSiteFinder
     /// a params array, whose calls are all reported as not shown.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050:
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
     /// <c>AccessPathElement.GetAccessPath</c> makes an entry an Add call's only where the method
     /// it calls is no accessor. The case: Showcase's set_Item in
     /// FindCallSites_ShowsACallWrittenWithoutCallSyntax in CallSiteTests.
@@ -736,12 +795,31 @@ public static class CallSiteFinder
         if (access is not (MemberReferenceExpression or IdentifierExpression or IndexerExpression
             or NamedExpression or NamedArgumentExpression { Parent: RecursivePatternExpression }))
             return null;
-        if (access.GetResolveResult() is not MemberResolveResult { Member: IProperty or IEvent } resolved)
+        if ((FilledEntry(access) ?? access).GetResolveResult() is not MemberResolveResult { Member: IProperty or IEvent } resolved)
             return null;
         if (resolved.Member is IProperty { Parameters: var indices } && indices.Any(p => p.IsParams))
             return null;
         return resolved.Member;
     }
+
+    /// <summary>
+    /// The entry of an object initializer that fills what an indexer returns,
+    /// <c>[0] = { a, b }</c>, whose index access is <paramref name="access"/>, or <c>null</c>.
+    /// The entry names the indexer and the access does not.
+    /// </summary>
+    /// <remarks>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
+    /// <c>ExpressionBuilder.MakeInitializerAssignment</c> builds such an entry as an assignment
+    /// that carries a <c>MemberResolveResult</c> naming the indexer, whose left side is a new
+    /// <c>IndexerExpression</c> without a resolve result and without an instruction. The case:
+    /// Rack's get_Item in FindCallSites_OnAPropertyAnInitializerFills_ShowsTheGetterForEachEntry
+    /// in CallSiteTests.
+    /// </remarks>
+    private static AssignmentExpression FilledEntry(Expression access) =>
+        access is IndexerExpression { Parent: AssignmentExpression { Right: ArrayInitializerExpression } entry }
+            && entry.Left == access && entry.Parent is ArrayInitializerExpression
+            ? entry
+            : null;
 
     /// <summary>
     /// The accessors that <paramref name="access"/> calls, each with the node to show as the
@@ -782,6 +860,21 @@ public static class CallSiteFinder
                 var withEntry = new NamedExpression(named.Name, new ArrayInitializerExpression(entry.Clone()));
                 for (var reads = EntriesIn(entry); reads > 0; reads--)
                     yield return (initialized.Getter, withEntry, indices);
+            }
+            yield break;
+        }
+
+        // An index initializer's entry that fills what the indexer returns, [i] = { a, b },
+        // sets nothing either, and calls the getter once for each entry, shown with its entry.
+        if (FilledEntry(access) is { Right: ArrayInitializerExpression filled })
+        {
+            if (owner is not IProperty filledIndexer)
+                yield break;
+            foreach (var entry in filled.Elements)
+            {
+                var withEntry = new AssignmentExpression(access.Clone(), new ArrayInitializerExpression(entry.Clone()));
+                for (var reads = EntriesIn(entry); reads > 0; reads--)
+                    yield return (filledIndexer.Getter, withEntry, indices);
             }
             yield break;
         }
@@ -846,7 +939,7 @@ public static class CallSiteFinder
     /// A named argument is mapped by name, should a decompiler setting ever let one through.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>CallBuilder</c> leaves
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>CallBuilder</c> leaves
     /// out an argument as described, through <c>IsOptionalArgument</c>. The cases:
     /// FindCallSites_NonDefaultOnly_ListsExactlyTheCallsThatPassAnotherValue and
     /// FindCallSites_WithoutParameter_ShowsEachCallWithEveryArgument in CallSiteTests.
@@ -1120,7 +1213,7 @@ public static class CallSiteFinder
 
     /// <summary>A node the output visitor writes as <paramref name="text"/>, as it is.</summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050:
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
     /// <c>TextWriterTokenWriter.WritePrimitiveValue</c> writes a value of a type it does not know
     /// by its <c>ToString</c>, unescaped, where an identifier of that name would have a backslash
     /// in it escaped again; <c>LongCallTests</c> pins the placeholders written so.
@@ -1158,12 +1251,15 @@ public static class CallSiteFinder
 
     /// <summary>
     /// How often an initializer reads the property it fills for <paramref name="entry"/>: once
-    /// for an entry, and for an entry that fills a property in turn, once for each entry in it.
+    /// for an entry, and for an entry that fills a property or what an indexer returns in turn,
+    /// <c>P = { a, b }</c> or <c>[i] = { a, b }</c>, once for each entry in it.
     /// </summary>
-    private static int EntriesIn(Expression entry) =>
-        entry is NamedExpression { Expression: ArrayInitializerExpression held }
-            ? held.Elements.Sum(EntriesIn)
-            : 1;
+    private static int EntriesIn(Expression entry) => entry switch
+    {
+        NamedExpression { Expression: ArrayInitializerExpression held } => held.Elements.Sum(EntriesIn),
+        AssignmentExpression { Left: IndexerExpression, Right: ArrayInitializerExpression held } => held.Elements.Sum(EntriesIn),
+        _ => 1,
+    };
 
     private static readonly CSharpFormattingOptions Formatting =
         new DecompilerSettings().CSharpFormattingOptions;

@@ -28,7 +28,7 @@ namespace ILens;
 /// it, so there the property says by value for exactly those parameters. And it tells
 /// <c>ref readonly</c> from <c>ref</c> only under an option the decompiler's type system does
 /// not have. The parameter's own metadata row says the keyword whatever the options.</para>
-/// <para>Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>ReferenceKind</c> and
+/// <para>Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>ReferenceKind</c> and
 /// <c>DetectRefKind</c> read as described. The cases: ParameterPassingTests.</para>
 /// <para>The modifiers stay in the type system because they are part of a signature. Built
 /// without them, it made two overloads of a C++/CLI library that differ only in a modifier
@@ -75,7 +75,7 @@ public readonly record struct ParameterPassing(bool ByReference, ReferenceKind K
     /// params collections, so that the collection the compiler builds counts as one argument.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050:
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
     /// <c>MetadataParameter.IsParams</c> reads the attribute only under
     /// <c>TypeSystemOptions.ParamsCollections</c>, which a decompiler's type system takes from
     /// the C# 13 setting <c>DecompilerSettings.ParamsCollections</c>. The case:

@@ -492,7 +492,8 @@ public static class ReferenceFormatter
 
     /// <inheritdoc cref="FormatParameterType(IParameter)"/>
     public static string FormatParameterType(IParameter parameter, bool full) =>
-        PassingKeyword(ParameterPassing.Of(parameter)) + FormatTypeRef(parameter.Type, full);
+        PassingKeyword(ParameterPassing.Of(parameter))
+            + (Decoding.ClampedInDefinition(parameter) ? "?" : FormatTypeRef(parameter.Type, full));
 
     /// <summary>
     /// The keyword a parameter is passed by, with the space after it, and nothing for one
@@ -507,7 +508,7 @@ public static class ReferenceFormatter
     /// <c>ref readonly T</c> for one that returns by reference, the type alone otherwise.
     /// </summary>
     public static string FormatReturnType(IMember member, bool full = false) =>
-        ReturnKeyword(member) + FormatTypeRef(member.ReturnType, full);
+        ReturnKeyword(member) + (Decoding.ReturnClampedInDefinition(member) ? "?" : FormatTypeRef(member.ReturnType, full));
 
     /// <summary>
     /// The keyword a method or property returns by, with the space after it: <c>ref</c> or
@@ -596,7 +597,7 @@ public static class ReferenceFormatter
             case TupleType tuple:
                 return Format(tuple.UnderlyingType);
             case ArrayType:
-                return FormatArray(type, Format);
+                return FormatArray(type, Format, identity);
             case ByReferenceType byRef:
                 return Format(byRef.ElementType);
             case ModifiedType modified when identity && IsKeywordModifier(modified.Modifier):
@@ -879,13 +880,20 @@ public static class ReferenceFormatter
     /// <paramref name="format"/>, then a pair of brackets for each array around it, the outermost
     /// first, with a comma for each dimension past the first. So an array of two-dimensional
     /// arrays is <c>int[][,]</c>, which reflection writes <c>System.Int32[,][]</c>, innermost first:
-    /// read as C#, that order names a two-dimensional array of arrays.
+    /// read as C#, that order names a two-dimensional array of arrays. An array whose rank the
+    /// runtime refuses, which the type system reads with another rank (<see cref="Decoding.IsClamped"/>),
+    /// is written <c>?</c>, as a member whose signature cannot be read is written with <c>(?)</c>;
+    /// with <paramref name="identity"/>, as a comparison of two assemblies tells types apart, with
+    /// its element and the rank the row gives, <c>?int[rank 0]</c>, so that the keys of a member
+    /// whose array has rank 0 in one build and 40 in the other differ.
     /// </summary>
-    private static string FormatArray(IType type, Func<IType, string> format)
+    private static string FormatArray(IType type, Func<IType, string> format, bool identity = false)
     {
         var brackets = new System.Text.StringBuilder();
         while (type is ArrayType array)
         {
+            if (Decoding.IsClamped(array))
+                return identity ? $"?{format(array.ElementType)}[rank {array.OriginalDimensions}]{brackets}" : "?";
             brackets.Append('[').Append(',', array.Dimensions - 1).Append(']');
             type = array.ElementType;
         }

@@ -37,7 +37,7 @@ public sealed class ReferenceResolutionTests
     [Fact]
     public async Task Decompile_ResolvesAReferenceFromAnotherAllowRoot()
     {
-        // An enum value in an attribute decodes only with the enum's assembly, and a value of a
+        // An enum value in an attribute has its name only with the enum's assembly, and a value of a
         // type ILSpy cannot read draws a comment about its unknown type.
         string user = Path.Combine(_testOutput, "ExternalUser.dll");
         string shaded = await Decompile(_references.Client, user, "ExternalUser.Consumer", "Shaded");
@@ -55,7 +55,7 @@ public sealed class ReferenceResolutionTests
         string shaded = await Decompile(_shared.Client, user, "ExternalUser.Consumer", "Shaded");
         string made = await Decompile(_shared.Client, user, "ExternalUser.Consumer", "MakeWidget");
 
-        Assert.Contains("Could not decode attribute arguments", shaded);
+        Assert.Contains("[Mark((Shade)1)]", shaded);
         Assert.Contains("Unknown result type", made);
     }
 
@@ -100,7 +100,7 @@ public sealed class ReferenceResolutionTests
                 string used = await ByReferenceUseTests.Uses(client, Path.Combine(users, "ExternalUser.dll"));
 
                 Assert.Contains("typeof(TargetA).Method(", lookups);
-                Assert.Contains("Could not decode attribute arguments", shaded);
+                Assert.Contains("[Mark((Shade)1)]", shaded);
                 Assert.Contains(LibraryNotRead, used);
             }
         }
@@ -148,7 +148,7 @@ public sealed class ReferenceResolutionTests
                 string used = await ByReferenceUseTests.Uses(client, Path.Combine(users, "ExternalUser.dll"));
 
                 Assert.Contains("typeof(TargetA).Method(", lookups);
-                Assert.Contains("Could not decode attribute arguments", shaded);
+                Assert.Contains("[Mark((Shade)1)]", shaded);
                 Assert.Contains(LibraryNotRead, used);
             }
         }

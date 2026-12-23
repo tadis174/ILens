@@ -5,7 +5,7 @@
     <AssemblyName>ILens</AssemblyName>
     <RootNamespace>ILens</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>17</Version>
+    <Version>18</Version>
     <!-- .NET appends the git commit SHA to AssemblyInformationalVersion by default,
          which makes the binary differ on every commit even when no source changed.
          Two things make that worthless here. The runtime strips the suffix before
@@ -41,8 +41,8 @@
     <PublishDir>$(_RepoRoot)Build\dist\</PublishDir>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ICSharpCode.ILSpyX" Version="11.2.0.10050" />
-    <PackageReference Include="ICSharpCode.Decompiler" Version="11.2.0.10050" />
+    <PackageReference Include="ICSharpCode.ILSpyX" Version="11.3.0.10298" />
+    <PackageReference Include="ICSharpCode.Decompiler" Version="11.3.0.10298" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16">
       <Hold>
         Kept on the 10.0 line, which is serviced with the .NET 10 runtime ILens bundles. For
@@ -56,11 +56,21 @@
     </PackageReference>
     <!-- An update of the MCP SDK is measured with Tests/ask-server.ps1 -ToolList before and
          after, since the tool list a client loads is paid in its tokens. -->
-    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1">
+      <Hold>
+        Kept on 2.4.1 for the same reason as Microsoft.Extensions.Hosting above. For net10.0,
+        2.5.0 puts System.Diagnostics.DiagnosticSource 11.0.1 into the self-contained build in
+        place of the runtime's own copy, through its dependencies on the 11.x
+        Microsoft.Extensions abstractions (measured in a build of Core's package references with
+        2.5.0 on 2026-12-22). Take a newer version once it puts no library of the runtime's
+        shared framework into the build, as once Core targets .NET 11.
+      </Hold>
+    </PackageReference>
   </ItemGroup>
   <!--
     Release flow: triggered by `dotnet publish -c Release`. Outer call:
-      1. Verify clean working tree and that Build/doc/guide.html exists
+      1. Verify clean working tree and that Build/doc/guide.html exists;
+         1c. every tracked PowerShell script parses (check-scripts.ps1)
       2. Read the version we're about to release from csproj; precompute the
          next-cycle version (+1) but do not bump yet
       3. Recursively invoke Publish (passing _ILensInner=true so this target
@@ -69,10 +79,20 @@
          just-published exe; a failing suite fails the publish before staging.
       4. Stage Build/dist: strip junk, copy LICENSE/README/guide.html (the
          guide displays the same version as the just-built binary because csproj
-         has not been bumped yet), extract third-party licenses
+         has not been bumped yet), extract third-party licenses;
+         4d. gate: the staged files match the allowlist (check-staged.ps1)
       5. NOW bump csproj to the next-cycle version and commit
          "Release N published. Preparing N+1."
       6. Redirect outer Publish to a discardable path so it doesn't re-run
+
+    The target runs before BeforeBuild, the first target of Build, so every
+    check runs before the outer publish builds or writes anything. A target
+    hooked before Publish would run only after Publish's dependencies, which
+    build and publish to Build/dist. dotnet publish sets _IsPublishing; a
+    plain build does not, so it never runs the flow. A run of the Publish
+    target without it, such as dotnet msbuild -t:Publish, or with NoBuild,
+    which skips Build, runs the flow before Publish instead, after the outer
+    publish's build and copy.
 
     csproj's Version is forward-pointing — it always reflects the version that
     the next publish from this working tree will produce. It advances at the
@@ -82,7 +102,12 @@
     Path note: every source path in the release flow is repo-root-relative via
     $(_RepoRoot). Nothing under Core/ is referenced from the target.
   -->
-  <Target Name="_ILensReleaseFlow" BeforeTargets="Publish" Condition="'$(Configuration)' == 'Release' AND '$(_ILensInner)' != 'true'">
+  <!-- The two hooks: a dotnet publish, which sets _IsPublishing, runs the flow before the build;
+       any other run of the Publish target, such as dotnet msbuild -t:Publish, runs it before
+       Publish, after the build. A target runs once per build, so the second hook finds it done. -->
+  <Target Name="_ILensReleaseFlowBeforeBuild" BeforeTargets="BeforeBuild" DependsOnTargets="_ILensReleaseFlow" Condition="'$(_IsPublishing)' == 'true'" />
+  <Target Name="_ILensReleaseFlowBeforePublish" BeforeTargets="Publish" DependsOnTargets="_ILensReleaseFlow" />
+  <Target Name="_ILensReleaseFlow" Condition="'$(Configuration)' == 'Release' AND '$(_ILensInner)' != 'true'">
     <!-- 1. Working tree must be clean (incl. untracked files) before staging. -->
     <Exec Command="git status --porcelain" IgnoreExitCode="true" ConsoleToMSBuild="true" WorkingDirectory="$(_RepoRoot)">
       <Output TaskParameter="ConsoleOutput" PropertyName="_TadisGitStatus" />
@@ -124,9 +149,7 @@
          Distribution. The guide's displayed version matches the binary because
          csproj has not been bumped yet. The set of files produced at
          Build/dist/ root must match third-party-licenses/staged-allowlist.txt;
-         the post-stage gate, third-party-licenses/check-staged.ps1, which a
-         release runs once this target has staged, bumped and committed,
-         reads that file and fails if anything diverges. -->
+         step 4d's gate reads that file and fails if anything diverges. -->
     <Copy SourceFiles="$(_RepoRoot)LICENSE" DestinationFolder="$(_RepoRoot)Build\dist\" />
     <Copy SourceFiles="$(_RepoRoot)THIRD-PARTY-NOTICES.txt" DestinationFolder="$(_RepoRoot)Build\dist\" />
     <Copy SourceFiles="$(_RepoRoot)README.md" DestinationFolder="$(_RepoRoot)Build\dist\" />
@@ -149,6 +172,10 @@
       <_TadisAttrFiles Include="$(_RepoRoot)third-party-licenses\*-THIRD-PARTY-NOTICES.txt" />
     </ItemGroup>
     <Copy SourceFiles="@(_TadisAttrFiles)" DestinationFolder="$(_RepoRoot)Build\dist\third-party-licenses\" />
+    <!-- 4d. Gate: every staged file is one the release expects, before the bump
+         and its commit, so a failure leaves csproj on the release version and
+         the publish can simply run again. -->
+    <Exec Command="pwsh -NoProfile -File &quot;$(_RepoRoot)third-party-licenses\check-staged.ps1&quot;" WorkingDirectory="$(_RepoRoot)" />
     <!-- 5. NOW bump csproj for the next release cycle and commit. The message
          records what was just released and what csproj now holds. -->
     <XmlPoke XmlInputPath="$(MSBuildProjectFullPath)" Query="/Project/PropertyGroup/Version" Value="$(_TadisNextVersion)" />
@@ -156,9 +183,11 @@
     <Exec Command="git add &quot;$(MSBuildProjectFullPath)&quot;" WorkingDirectory="$(_RepoRoot)" />
     <Exec Command="git commit -q -m &quot;Release $(_TadisReleaseVersion) published. Preparing $(_TadisNextVersion).&quot;" WorkingDirectory="$(_RepoRoot)" />
     <Message Importance="high" Text="[ILens] committed: release $(_TadisReleaseVersion); csproj now at $(_TadisNextVersion)" />
-    <!-- 6. Outer Publish would otherwise re-run with its cached project model
-         and write another copy of the release binary to Distribution. Redirect
-         it to a throwaway path so the staged Distribution stays intact. -->
+    <!-- 6. The outer publish builds and publishes after this target, with its
+         project model evaluated before the bump, and would write another copy
+         of the release binary over the staged Distribution. Redirect it to a
+         throwaway path, under the ignored Build folder, so Distribution stays
+         as staged. -->
     <PropertyGroup>
       <PublishDir>$(_RepoRoot)Build\_OuterPublishDiscard\</PublishDir>
     </PropertyGroup>

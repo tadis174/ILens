@@ -8,7 +8,8 @@ namespace ILens;
 /// type built from it, or a value of it when it is an enum. The caller says what the type is:
 /// by its reference rows and name for a type from another assembly, by its definition for one
 /// the assembly defines. It also reads which fields and properties an attribute sets by name
-/// (<see cref="NamedArgumentsOf"/>).
+/// (<see cref="NamedArgumentsOf"/>), and how many bytes each enum's value takes
+/// (<see cref="EnumSizesOf"/>).
 /// </summary>
 /// <remarks>
 /// An attribute's bytes (ECMA-335 II.23.3) hold an enum's value without saying how many bytes
@@ -98,6 +99,7 @@ public sealed class AttributeArgumentReader
     // What the reading under way has met.
     private readonly List<string> _typeofs = new();
     private readonly List<NamedArgument> _set = new();
+    private readonly List<int> _enumSizes = new();
     private bool _namedAsEnum;
     private object _unsized;
 
@@ -105,7 +107,10 @@ public sealed class AttributeArgumentReader
     // NamedArgumentsOf asks for.
     private bool _readsNames;
 
-    /// <summary>For reading which members attributes set by name, where no type is asked about.</summary>
+    /// <summary>
+    /// For reading which members attributes set by name or the widths of their enums' values,
+    /// where no type is asked about.
+    /// </summary>
     public AttributeArgumentReader(MetadataModule module) : this(module, _ => false, _ => false)
     {
     }
@@ -207,6 +212,24 @@ public sealed class AttributeArgumentReader
     }
 
     /// <summary>
+    /// The bytes each enum's value in the attribute takes, in the order the values stand. Null
+    /// where no reading fits, or where readings that fit differ in them.
+    /// </summary>
+    public IReadOnlyList<int> EnumSizesOf(CustomAttribute attribute)
+    {
+        var parameters = ParametersOf(attribute.Constructor).Types;
+        var outcome = Read(attribute.Value, parameters, []);
+        if (outcome != Outcome.NeedsWidth)
+            return outcome is Outcome.Fits or Outcome.BytesLeft ? [.. _enumSizes] : null;
+
+        var readings = new List<int[]>();
+        var searched = EachReadingThatFits(attribute.Value, parameters, _ => readings.Add([.. _enumSizes]));
+        return searched && readings.Count > 0 && readings.All(sizes => sizes.SequenceEqual(readings[0]))
+            ? readings[0]
+            : null;
+    }
+
+    /// <summary>
     /// Reads the attribute with every combination of widths for its enums of unknown width,
     /// starting from the one a reading without widths stopped at, and calls
     /// <paramref name="fits"/> after each reading that ends where the bytes end, with the
@@ -267,14 +290,16 @@ public sealed class AttributeArgumentReader
     /// <summary>
     /// Reads an attribute's bytes with <paramref name="widths"/> for the enums of unknown width,
     /// and leaves in <see cref="_typeofs"/> and <see cref="_namedAsEnum"/> what a reading that
-    /// fits names, and in <see cref="_set"/> the members it sets by name when
-    /// <see cref="_readsNames"/>. A reading that meets an enum without a width stops and leaves
+    /// fits names, in <see cref="_set"/> the members it sets by name when
+    /// <see cref="_readsNames"/>, and in <see cref="_enumSizes"/> the bytes each enum's value
+    /// takes. A reading that meets an enum without a width stops and leaves
     /// it in <see cref="_unsized"/>.
     /// </summary>
     private Outcome Read(BlobHandle value, ArgumentType[] parameters, (object Enum, int Width)[] widths)
     {
         _typeofs.Clear();
         _set.Clear();
+        _enumSizes.Clear();
         _namedAsEnum = false;
         var reader = _metadata.GetBlobReader(value);
         if (reader.RemainingBytes < 2 || reader.ReadUInt16() != 1)
@@ -342,6 +367,7 @@ public sealed class AttributeArgumentReader
                         return Outcome.NeedsWidth;
                     }
                 }
+                _enumSizes.Add(size);
                 return Skip(ref reader, size);
             default:
                 if (reader.RemainingBytes < 4)

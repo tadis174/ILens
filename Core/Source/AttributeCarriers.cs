@@ -111,7 +111,8 @@ public static class AttributeCarriers
                 return named == definition;
             if (!references.TryGetValue(named, out var isTheConstructor))
                 references[named] = isTheConstructor =
-                    module.ResolveMethod(named, default)?.MemberDefinition is { } resolved
+                    !Decoding.BadRow(module.MetadataFile.Metadata, named)
+                    && module.ResolveMethod(named, default)?.MemberDefinition is { } resolved
                     && resolved.MetadataToken == definition
                     && resolved.ParentModule?.MetadataFile == module.MetadataFile;
             return isTheConstructor;

@@ -251,6 +251,17 @@
              CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- StoredAttributes fixture: the attributes the compiler writes no attribute row
+       for, such as StructLayout and the assembly's version. Used by the analyze
+       tests. -->
+  <ItemGroup>
+    <ProjectReference Include="Fixtures\StoredAttributes\StoredAttributes.csproj"
+                      ReferenceOutputAssembly="false"
+                      Private="true"
+                      OutputItemType="Content"
+                      CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

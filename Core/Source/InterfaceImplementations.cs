@@ -264,7 +264,7 @@ public static class InterfaceImplementations
                 continue;
             }
             if (type.Equals(interfaceDefinition)
-                || !type.GetAllBaseTypeDefinitions().Any(baseType => interfaceDefinition.Equals(baseType)))
+                || !Decoding.Walked(type.GetAllBaseTypeDefinitions()).Any(baseType => interfaceDefinition.Equals(baseType)))
                 continue;
 
             // A derived interface implements a member of its base interface by a row alone. With
@@ -371,7 +371,7 @@ public static class InterfaceImplementations
         {
             if (named.Kind != TypeKind.Interface)
                 continue;
-            foreach (var listed in named.GetAllBaseTypes())
+            foreach (var listed in Decoding.Walked(named.GetAllBaseTypes()))
             {
                 if (listed.Kind != TypeKind.Interface)
                     continue;
@@ -382,7 +382,7 @@ public static class InterfaceImplementations
                     if (!rows.Contains(name))
                     {
                         ofBaseClass ??= TypeWalker.BaseClassOf(type) is { } baseClass
-                            ? InterfaceNames(baseClass.GetAllBaseTypes())
+                            ? InterfaceNames(Decoding.Walked(baseClass.GetAllBaseTypes()))
                             : new HashSet<string>();
                         if (ofBaseClass.Contains(name))
                             continue;
@@ -460,7 +460,7 @@ public static class InterfaceImplementations
     /// has a body and is not virtual through its abstract setter, as a program that loaded such
     /// an assembly measured on 2026-11-14; RowImplementationAssembly in the tests writes the
     /// first two.</para>
-    /// <para>Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>IsVirtual</c> of an
+    /// <para>Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>IsVirtual</c> of an
     /// instance method asks for NewSlot and against Final as well, and a property's or an event's
     /// reads its first accessor alone; a method without a metadata row is judged by those flags.
     /// The case: WhetherAnInterfaceMemberCanBeImplemented_IsReadFromItsFlagsAsTheRuntimeReadsThem

@@ -68,7 +68,7 @@ public static class GeneratedNameNormalizer
     // A name of the disassembly in quotes that holds a line set aside and nothing a bare name
     // cannot hold, as 'tag@#1' made of 'tag@121-1', so the quotes go with the ordinal. A quote
     // escaped inside a name, as F# writes a prime, starts none, and string literals stay.
-    // Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the disassembler quotes a
+    // Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the disassembler quotes a
     // name for the '-' of F#'s ordinal and writes it bare without one, tag@119. The case:
     // Compare_SetsAsideTheLinesInFSharpsNames_AndShowsAChangedLambdaUnderItsFunction in
     // FSharpCodeTests.

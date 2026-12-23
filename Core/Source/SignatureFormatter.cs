@@ -180,7 +180,7 @@ public static class SignatureFormatter
     /// are the block's own, as the type system's ExtensionInfo gives both.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: a condition on a block's
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: a condition on a block's
     /// type parameter that names a type parameter names the one of the compiler's grouping class,
     /// which ILSpy writes as <c>$T0</c>, so the conditions are read through the block's own type
     /// parameters, as <see cref="ExtensionBlockConditions"/> writes them in the decompiled class.
@@ -369,7 +369,7 @@ public static class SignatureFormatter
     /// whose type cannot load.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>SRMExtensions.HasBody</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>SRMExtensions.HasBody</c>
     /// counts no body for a method that is abstract or a platform invoke, whose implementation
     /// flags hold any of 0x1007 (InternalCall, Native, OPTIL, Runtime, Unmanaged), or whose row
     /// holds no address, and <c>CSharpDecompiler.DoDecompile</c> writes extern on such a method

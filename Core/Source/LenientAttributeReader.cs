@@ -25,7 +25,7 @@ namespace ILens;
 /// itself; the referenced enum's defining assembly never has to be loaded.
 /// </summary>
 /// <remarks>
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050:
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
 /// <c>CustomAttribute.DecodeValue</c> discards the whole argument list as described. The case:
 /// FindHarmonyDependencies_OnTheFixture_ListsEveryDependencyByTarget in HarmonyTests.
 /// </remarks>

@@ -288,7 +288,8 @@ public sealed class FieldAccessScanner
         IMethod callee;
         try
         {
-            callee = _module.ResolveMethod(token, flow.Context);
+            Decoding.CheckRow(_module, token);
+            callee = Decoding.Checked(_module.ResolveMethod(token, flow.Context));
         }
         catch (Exception e) when (Decoding.Failed(e))
         {
@@ -341,7 +342,9 @@ public sealed class FieldAccessScanner
             // A constrained call runs the struct's own implementation, or else a boxed copy.
             try
             {
-                type = _module.ResolveType(MetadataTokens.EntityHandle(instruction.Constrained), flow.Context);
+                var constrained = MetadataTokens.EntityHandle(instruction.Constrained);
+                Decoding.CheckRow(_module, constrained);
+                type = Decoding.Checked(_module.ResolveType(constrained, flow.Context));
             }
             catch (Exception e) when (Decoding.Failed(e))
             {

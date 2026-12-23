@@ -18,7 +18,7 @@ namespace ILens;
 /// share a grouping class under names of their own.
 /// </summary>
 /// <remarks>
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: TypeSystemAstBuilder.ConvertExtension
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: TypeSystemAstBuilder.ConvertExtension
 /// writes the receiver through the block's own type parameters and their conditions as the type
 /// system reads them; ExtensionInfo makes the block's type parameters on the compiler's marker
 /// class, nested in the grouping class, which reads a type parameter its metadata names by

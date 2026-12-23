@@ -482,7 +482,6 @@ public sealed class ExternalTypeTests : IClassFixture<ILensServerFixture>
     [InlineData("Paint", "uses", "reads the member's body, which is in the assembly that defines ExternalLib.Widget")]
     [InlineData("Paint", "implements", "needs the class that declares the member, which is in the assembly that defines ExternalLib.Widget")]
     [InlineData("Draw", "overridden_by", "leaves no reference to the member it overrides or implements")]
-    [InlineData("Paint", "call_sites", "which this assembly does not define; 'used_by' lists what uses it")]
     // A type-level kind is refused even for a member nothing references, whose empty answer
     // would otherwise pass for an answer to a question no member can take.
     [InlineData("NoSuchMember", "instantiated_by", "Analysis kind 'instantiated_by' is valid only for a type")]

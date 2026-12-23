@@ -31,7 +31,8 @@ namespace ILens;
 /// system over every reference it can read, and each host builds its own, so a mod of 0.1 MB
 /// holds about 1.75 MB once opened (measured on 335 game mods, 2026-10-06). With the game's
 /// assemblies in an allow-root, each mod's host held about 3.5 MB beside the game's libraries,
-/// which the hosts share: 20 mods read 68 of them once, 32.8 MB (measured 2026-11-14). A closed
+/// which the hosts share: 20 mods read 68 of them once, 32.8 MB (measured 2026-11-14). Both
+/// figures include a second copy of each mod, which the decompiler then held. A closed
 /// host's memory is free only once the garbage collector has run, so the check forces a
 /// collection before it reads again.
 ///
@@ -48,8 +49,12 @@ namespace ILens;
 /// </remarks>
 public sealed class AssemblyHostRegistry
 {
-    // Memory budget used when --max-total-size is not given.
-    private const long DefaultMaxTotalBytes = 200L * 1024 * 1024;
+    // Memory budget used when --max-total-size is not given. Nine mods of a game, the game's
+    // 16 MB main assembly and a 3 MB library, each asked four ordinary questions, held 332 MB
+    // together; 200 MB closed hosts from the ninth assembly on, and a reopened host answered 2
+    // to 7 times slower (measured 2026-12-23). Each client session runs a server of its own, so the budget
+    // applies once per session.
+    private const long DefaultMaxTotalBytes = 512L * 1024 * 1024;
 
     // The time a search may spend decompiling in one call when --max-search-seconds is not
     // given. A client built on the MCP SDK's default gives up on a request after 60 s, and a
@@ -58,7 +63,7 @@ public sealed class AssemblyHostRegistry
     private static readonly TimeSpan DefaultSearchTimeLimit = TimeSpan.FromSeconds(45);
 
     // The part of the memory budget the texts kept for search_code may take, packed: a quarter,
-    // which at the default holds the texts of four assemblies of 16 MB at 10.5 MB each.
+    // which at the default holds the texts of twelve assemblies of 16 MB at 10.5 MB each.
     private const int SearchShare = 4;
 
     private readonly PathGuard _guard;

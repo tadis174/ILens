@@ -118,8 +118,9 @@ Exits 0 on success, 1 on attribution drift, 2 if `dotnet restore` hasn't run.
 
 ## Post-stage gate (`check-staged.ps1`)
 
-Runs during a release, after `dotnet publish` has staged
-`Build/dist/`. Verifies the staged contents match an allowlist:
+Runs during a release, inside the release flow of `dotnet publish`, once it
+has staged `Build/dist/` and before it raises the version and commits.
+Verifies the staged contents match an allowlist:
 
 - `Build/dist/` root is exactly `ILens.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`,
   `README.md`, `guide.html`. The only allowed subdirectory is `third-party-licenses/`.

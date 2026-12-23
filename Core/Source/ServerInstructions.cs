@@ -40,6 +40,16 @@ public static class ServerInstructions
         "- find_harmony_dependencies: the members a Harmony mod patches or reaches by reflection.\n" +
         "- list_allowed_roots: the directories above.";
 
+    /// <summary>
+    /// The inputs a caller that has not read a tool's schema guesses under other names, such as
+    /// pattern for regex. A client that defers the tools lets a model call one it has not loaded,
+    /// and these instructions are then all it has read of ILens.
+    /// </summary>
+    private const string Inputs =
+        "Inputs: assembly takes the file's path (compare: assembly_a and assembly_b), type_name a type, " +
+        "member_name a member, name_contains part of a name, search_code's regex an expression. Omit a type's " +
+        "namespace unless you know it; ILens finds the type, or lists the types of that name.";
+
     private const string Usage =
         "Reading a type costs least through list_members, then decompile with member_name; a whole type is the " +
         "most expensive call. Names are written as ILens prints them, so a name from one answer can be passed to " +
@@ -53,7 +63,7 @@ public static class ServerInstructions
     /// </summary>
     public static string For(IReadOnlyList<string> roots)
     {
-        string Compose(string rootsLine) => $"{Purpose}\n\n{rootsLine}\n\n{Tools}\n\n{Usage}";
+        string Compose(string rootsLine) => $"{Purpose}\n\n{rootsLine}\n\n{Tools}\n\n{Inputs}\n\n{Usage}";
 
         if (roots.Count == 0)
             return Compose("No directories are configured, so no assembly can be loaded.");

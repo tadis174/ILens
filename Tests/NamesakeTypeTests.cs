@@ -158,9 +158,11 @@ public sealed class NamesakeTypeTests : IClassFixture<ILensServerFixture>
 
         var (result, text) = await CallToolExpectingError(toolName, arguments);
 
+        // compare names the types of both builds, here one assembly given twice, as "each build".
+        var (count, subject) = toolName == "compare" ? ("2 types in each build", "each build") : ("2 types", "this assembly");
         Assert.True(result.IsError, $"Expected an error, got: {text}");
         Assert.Equal(
-            "Error: ArgumentException: Type name 'ExternalLib.Namesakes.Crate' matches 2 types: this assembly defines " +
+            $"Error: ArgumentException: Type name 'ExternalLib.Namesakes.Crate' matches {count}: {subject} defines " +
             $"ExternalLib.Namesakes.Crate<,>; it references ExternalLib.Namesakes.Crate<> from {Origin}. Name one as listed.",
             text);
     }

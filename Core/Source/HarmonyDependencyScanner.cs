@@ -717,7 +717,7 @@ public sealed class HarmonyDependencyScanner
     /// an assembly qualifier.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: ReflectionHelper.ParseReflectionName
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: ReflectionHelper.ParseReflectionName
     /// parses with System.Reflection.Metadata.TypeName.TryParse and its default options and throws
     /// where that refuses a name, and where a name's type arguments outnumber the counts in its
     /// classes' names it throws IndexOutOfRangeException, and where they fall short it leaves a type

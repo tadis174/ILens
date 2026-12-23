@@ -254,13 +254,41 @@ public sealed class ToolSchemaTests : IClassFixture<ILensServerFixture>
     }
 
     [Fact]
+    public async Task Instructions_NameTheInputsCallersGuess()
+    {
+        // A client that defers the tools lets a model call one whose schema it has not read, and
+        // the instructions are then the only text that can name the inputs.
+        string instructions = _server.Client.ServerInstructions ?? "";
+        var names = (await Tools()).SelectMany(ParametersOf).Select(parameter => parameter.Name).ToHashSet();
+
+        string inputs = Assert.Single(instructions.Split('\n'), line => line.StartsWith("Inputs: "));
+        foreach (var name in new[] { "assembly", "assembly_a", "assembly_b", "type_name", "member_name", "name_contains", "regex" })
+        {
+            Assert.Contains(name, names);
+            Assert.Matches($@"\b{name}\b", inputs);
+        }
+        Assert.Contains("Omit a type's namespace unless you know it", inputs);
+    }
+
+    [Fact]
+    public async Task TypeName_IsDescribedByANameWithoutItsNamespace()
+    {
+        // An example with a namespace leads callers to write one, and a guessed one is refused.
+        var descriptions = (await Tools()).SelectMany(ParametersOf)
+            .Where(parameter => parameter.Name == "type_name").Select(parameter => parameter.Description).Distinct();
+
+        Assert.Equal("Type, e.g. 'File'; namespace only if known.", Assert.Single(descriptions));
+    }
+
+    [Fact]
     public async Task Instructions_WithMoreDirectoriesThanFit_CountTheRestAndKeepTheTools()
     {
-        // Forty directories with long names cannot all be listed within the limit. The list must
-        // stop early and count the rest, rather than push the tools past the cut.
-        string parent = Path.Combine(Path.GetTempPath(), "ILens-roots-" + Guid.NewGuid().ToString("N"));
+        // Forty directories cannot all be listed within the limit. The list must stop early and
+        // count the rest, rather than push the tools past the cut. The names are short, so that the
+        // first one also fits where the temp folder's own path is long.
+        string parent = Path.Combine(Path.GetTempPath(), "ILens-" + Guid.NewGuid().ToString("N")[..12]);
         var roots = Enumerable.Range(0, 40)
-            .Select(i => Directory.CreateDirectory(Path.Combine(parent, $"a-directory-with-a-deliberately-long-name-{i:D2}")).FullName)
+            .Select(i => Directory.CreateDirectory(Path.Combine(parent, $"directory-{i:D2}")).FullName)
             .ToList();
         try
         {

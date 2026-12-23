@@ -26,6 +26,8 @@
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
+    <!-- The compiler then gives the assembly a security attribute nobody wrote. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
 </Project>

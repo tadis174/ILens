@@ -150,14 +150,20 @@ public static class DecompileTool
     /// <paramref name="code"/>, ended with a comment line for each line of
     /// <see cref="AssemblyHost.NotCheckedKeywordsInCode"/> on <paramref name="bodies"/>, the
     /// methods whose code it shows: a call whose keyword ILens did not read is written with
-    /// <c>ref</c> or another library's keyword, and the code alone cannot say which. A field's
-    /// declaration gets none: the initializer it shows is the start of the constructors, whose
-    /// other calls it does not show.
+    /// <c>ref</c> or another library's keyword, and the code alone cannot say which; before them
+    /// the line of <see cref="AssemblyHost.NotCheckedRefusedRanks"/>, where the code names an
+    /// array of a rank the runtime refuses, which the decompiler writes with another rank. A
+    /// field's declaration gets none: the initializer it shows is the start of the constructors,
+    /// whose other calls it does not show.
     /// </summary>
     private static string WithKeywords(AssemblyHost host, string code, IEnumerable<MethodDefinitionHandle> bodies)
     {
-        if (host.NotCheckedKeywordsInCode(bodies) is not { } lines)
+        var shown = bodies.ToList();
+        var found = new[] { host.NotCheckedRefusedRanks(shown), host.NotCheckedKeywordsInCode(shown) }
+            .Where(line => line is not null).ToList();
+        if (found.Count == 0)
             return code;
+        var lines = string.Join("\n", found);
         var text = new StringBuilder(code);
         if (!code.EndsWith('\n'))
             text.Append('\n');

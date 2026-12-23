@@ -61,7 +61,7 @@ internal static class UnknownKeywords
     /// not where it is a stand-in the decompiler adds for a core type no library defines.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: TypeProvider.GetTypeFromReference
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: TypeProvider.GetTypeFromReference
     /// takes a class whose library was not found from any loaded module that defines a class of its
     /// name; MetadataModule.CreateFakeMethod makes the method for a call its class does not declare
     /// without the token of the call's member reference; and the type system stands in for a core

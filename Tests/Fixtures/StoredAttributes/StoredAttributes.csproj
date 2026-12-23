@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-only fixture: the attributes the compiler writes no attribute row for,
+    on each kind of place that can carry one. Not consumed by Tests' source
+    code; only its compiled output is inspected by the ILens server during the
+    e2e suite. It targets .NET 10, whose core library holds the security
+    attributes, which .NET marks obsolete.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <!-- The compiler then gives the assembly a security attribute of its own, in one row with
+         the one Stored.cs writes for the same action. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Stored.cs writes the assembly's attributes itself. -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <NoWarn>$(NoWarn);CS0169;CS0436;CS0618;CS0626;CS0649;SYSLIB0003;SYSLIB0050;SYSLIB1054</NoWarn>
+  </PropertyGroup>
+
+</Project>

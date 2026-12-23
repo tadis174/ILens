@@ -30,11 +30,11 @@ public static class AnalyzeTool
         "backing field, as used_by on a field-like event does its subscriber list, so raise sites are " +
         "reported; uses on a method names such a field as its property or event. The result header " +
         "names what was consulted. read_by on a write-only property, or assigned_by on a read-only one without a " +
-        "backing field, errors rather than returning an empty result.\n" +
+        "backing field, is an error, not an empty result.\n" +
         "applied_to requires an attribute type and implemented_by an interface or a member of " +
         "one; each errors otherwise.\n" +
         "A type defined in another assembly is answered from this assembly's references to it: " +
-        "every Type kind, and used_by / read_by / assigned_by on a member, named on the type that " +
+        "every Type kind, and used_by / read_by / assigned_by / call_sites on a member, named on the type that " +
         "declares it. applied_to then cannot check for an attribute, and implemented_by errors only " +
         "when this assembly derives a class from the type.")]
     public static string Analyze(
@@ -128,7 +128,9 @@ public static class AnalyzeTool
                 && resolver.FindExtensionThrough(external, member_name, hint, methodsOnly) is { } extension)
                 return Ended(AnalyzeExtension(host, external.Display, extension, kind, parameter_name,
                     non_default_only, include_compiler_generated, limit));
-            return Ended(AnalyzeExternal(host, external, kind, member_name, hint, include_compiler_generated, limit));
+            return Ended(AnalyzeExternal(host, external, kind, member_name, hint, parameter_name, non_default_only,
+                include_compiler_generated, limit) +
+                NotCheckedStored(host, kind, external.Matches, external.Display, external.LookupNames[0].Name, member_name));
         }
 
         // call_sites covers every overload of the name unless a hint selects one, so it resolves
@@ -137,7 +139,9 @@ public static class AnalyzeTool
         {
             if (string.IsNullOrEmpty(member_name))
                 ValidateKind(kind, SymbolCategory.Type);
-            return Ended(CallSiteReport.Format(host, type, member_name, hint, parameter_name, non_default_only, limit));
+            return Ended(CallSiteReport.Format(host, type, member_name, hint, parameter_name, non_default_only, limit) +
+                NotCheckedStored(host, kind, type.FullTypeName.Equals, ReferenceFormatter.FormatTypeName(type), type.Name,
+                    member_name));
         }
 
         // Default to type-level analysis; member resolution overrides if member_name is set.
@@ -158,7 +162,12 @@ public static class AnalyzeTool
             ? "\n" + line
             : "";
         return Ended(Answer(host, type, symbol, category, originSuffix, member => resolver.Namesakes(type, member),
-            kind, include_compiler_generated, limit) + notChecked);
+            kind, include_compiler_generated, limit) + notChecked +
+            (symbol is ITypeDefinition or IField or IProperty or IMethod { IsConstructor: true }
+                    or IMethod { AccessorOwner: IProperty }
+                ? NotCheckedStored(host, kind, type.FullTypeName.Equals, ReferenceFormatter.FormatTypeName(type), type.Name,
+                    member_name)
+                : ""));
 
         // An answer that read the code of every method of the assembly ends with the line naming
         // those whose code breaks off, since it read nothing past the break. uses reads the code
@@ -172,6 +181,53 @@ public static class AnalyzeTool
                 ? answer + "\n" + notRead
                 : answer) +
             (host.NotCheckedDeclarations is { } leftOut ? "\n" + leftOut : "");
+    }
+
+    /// <summary>
+    /// The lines an answer about an attribute's class, a member of it or an enum it takes ends with
+    /// where the assembly can carry that attribute outside the attribute rows
+    /// (<see cref="CompilerStoredAttributes"/>) in a way the answer does not show: the constructor
+    /// the attribute goes through, which the compiler stores for none of them, a member a security
+    /// attribute sets by name, also one of a class that derives from the class asked about, and a
+    /// member of the assembly whose attributes cannot be decoded. Empty for any other question.
+    /// </summary>
+    private static string NotCheckedStored(AssemblyHost host, AnalysisKind kind, Func<FullTypeName, bool> isTheClass,
+        string typeDisplay, string simpleTypeName, string member_name)
+    {
+        if (kind is not (AnalysisKind.AppliedTo or AnalysisKind.UsedBy or AnalysisKind.AssignedBy or AnalysisKind.CallSites))
+            return "";
+        var isConstructor = member_name == ".ctor" || member_name == simpleTypeName;
+        var set = string.IsNullOrEmpty(member_name) || isConstructor
+            ? null
+            : SetterPropertyOf(member_name) ?? (kind == AnalysisKind.CallSites ? null : member_name);
+        // Only an attribute's class, its constructor and the members it sets turn on what carries it.
+        if (!string.IsNullOrEmpty(member_name) && !isConstructor && set is null)
+            return "";
+        var stored = host.FindStoredAttributes(isTheClass);
+        var where = $" where {AnalysisKind.AppliedTo.ToSchemaName()} lists ";
+        var lines = "";
+        if (isConstructor && stored.Carriers.Count > 0)
+            lines += $"\nNot checked: whether {typeDisplay} goes through {member_name}{where}it; " +
+                "the compiler stores no constructor for it";
+        if (set is not null && host.SecurityAttributesWithMembersOf(isTheClass) is { Count: > 0 } security)
+            lines += $"\nNot checked: whether {string.Join(", ", security)} {(security.Count == 1 ? "sets" : "set")} " +
+                $"{set}{where}{(security.Count == 1 ? "it" : "them")}; ILens does not read what declarative security sets";
+        lines += NotDecoded(stored.Unread, "carries", "carry");
+        if (kind == AnalysisKind.UsedBy && string.IsNullOrEmpty(member_name))
+            lines += NotDecoded(host.FindStoredEnumUses(isTheClass).Unread, "names", "name");
+        return lines;
+
+        string NotDecoded(IReadOnlyList<ISymbol> unread, string verb, string pluralVerb)
+        {
+            if (unread.Count == 0)
+                return "";
+            var names = unread.Select(member => ReferenceFormatter.FormatSymbol(member))
+                .Distinct().Order(StringComparer.Ordinal).ToList();
+            var more = names.Count - BrokenBodies.Named;
+            return $"\nNot checked: whether {string.Join(", ", names.Take(BrokenBodies.Named))}" +
+                $"{(more > 0 ? $" and {more} more" : "")} {(names.Count == 1 ? verb : pluralVerb)} {typeDisplay}; " +
+                $"an attribute on {(names.Count == 1 ? "it" : "them")} cannot be decoded";
+        }
     }
 
     /// <summary>
@@ -660,8 +716,10 @@ public static class AnalyzeTool
     /// constructor, and who uses a property's setter is that answer and what carries an
     /// attribute that sets the property by name: uses no method body shows. Where an attribute is
     /// applied to the assembly or to the module, which the analyzer answers alike with the
-    /// module, the answer names the <see cref="GlobalAttributeTarget"/> that carries it. For a
-    /// kind that asks who uses the symbol, each use found in compiler-generated code is
+    /// module, the answer names the <see cref="GlobalAttributeTarget"/> that carries it. An
+    /// attribute the compiler stores outside the attribute rows is read by
+    /// <see cref="CompilerStoredAttributes"/>, which takes the analyzer's place for those kept as
+    /// flags. For a kind that asks who uses the symbol, each use found in compiler-generated code is
     /// reported under the member it was written in, before a route filters out the member
     /// itself, so a use inside a lambda in the member's own accessor is still recognized as
     /// the member using itself. <paramref name="undecided"/> is what carries an attribute whose
@@ -693,6 +751,8 @@ public static class AnalyzeTool
             results = host.FindMethodUsers(asked);
         else if (type is not null && kind == AnalysisKind.ExtensionMethods)
             results = host.FindExtensionMethods(type);
+        else if (type is not null && kind == AnalysisKind.AppliedTo && CompilerStoredAttributes.IsOnMembers(type.FullTypeName))
+            results = [];
         else
             results = host.RunAnalyzer(AnalysisDispatch.HeaderFor(kind), symbol, AnalysisDispatch.AnalyzerFor(kind));
 
@@ -708,7 +768,8 @@ public static class AnalyzeTool
         }
 
         if (type is not null && kind == AnalysisKind.AppliedTo)
-            results = [.. results.Where(result => result is not IModule), .. host.FindGlobalAttributeTargets(type)];
+            results = [.. results.Where(result => result is not IModule), .. host.FindGlobalAttributeTargets(type),
+                .. host.FindStoredAttributes(type.FullTypeName.Equals).Carriers.Select(stored => stored.Carrier)];
         return AnalysisDispatch.AsksWhoUses(kind)
             ? (host.AttributeToSource(results), host.AttributeToSource(asAttribute))
             : (results, asAttribute);
@@ -992,8 +1053,8 @@ public static class AnalyzeTool
     /// references cannot answer is an error saying why.
     /// </summary>
     private static string AnalyzeExternal(AssemblyHost host, SymbolResolver.ExternalTypeName type,
-        AnalysisKind kind, string member_name, SymbolResolver.MethodHint hint,
-        bool include_compiler_generated, int limit)
+        AnalysisKind kind, string member_name, SymbolResolver.MethodHint hint, string parameter_name,
+        bool non_default_only, bool include_compiler_generated, int limit)
     {
         if (string.IsNullOrEmpty(member_name))
         {
@@ -1035,9 +1096,7 @@ public static class AnalyzeTool
                 (kind == AnalysisKind.Uses ? "reads the member's body" : "needs the class that declares the member") +
                 $", which is in the assembly that defines {type.Display}, not in this one. Analyze that assembly instead.");
         if (kind == AnalysisKind.CallSites)
-            throw new ArgumentException(
-                $"Analysis kind '{kind.ToSchemaName()}' is not available on a member of {type.Display}, which this " +
-                $"assembly does not define; '{AnalysisKind.UsedBy.ToSchemaName()}' lists what uses it.");
+            return ExternalCallSites(host, type, member_name, hint, parameter_name, non_default_only, limit);
         if (kind is AnalysisKind.OverriddenBy or AnalysisKind.ImplementedBy)
             throw new ArgumentException(
                 $"Analysis kind '{kind.ToSchemaName()}' is not available on a member of {type.Display}, which this " +
@@ -1049,7 +1108,7 @@ public static class AnalyzeTool
             IReadOnlyList<AttributeCarriers.Undecided>, string, IMethod, bool)>(type, scan =>
         {
             var members = scan.ReferencedMembers();
-            var setByName = scan.SetByName.Members();
+            var setByName = scan.MembersSetByName();
             var member = ResolveReferencedMember(members, setByName,
                 type.Display, type.LookupNames[0].Name, member_name, hint);
             // An attribute sets a field or a property, the latter through its setter, so only a
@@ -1057,10 +1116,11 @@ public static class AnalyzeTool
             var asksWhoSets = kind is AnalysisKind.AssignedBy or AnalysisKind.UsedBy;
             if (member == null)
             {
-                // Whether the assembly names the type anywhere, which the answer says where it does not.
-                var namesType = members.Count > 0 || setByName.Count > 0 || scan.IsReferenced || scan.UsedBy().Count > 0;
+                // Whether the assembly names the type anywhere, which the answer says where it does
+                // not, except for the class of an attribute that no row would name.
+                var namesType = members.Count > 0 || setByName.Count > 0 || scan.IsNamed;
                 return ($"{type.Display}.{member_name}", null, null,
-                    DescribeMissingMember(host.Resolver, namesType, members, setByName, type, member_name), [],
+                    DescribeMissingMember(host.Resolver, namesType || scan.IsCompilerStored, members, setByName, type, member_name), [],
                     asksWhoSets ? NotCheckedInherited(scan, type, member_name, SetterPropertyOf(member_name)) : null,
                     null, namesType);
             }
@@ -1105,7 +1165,7 @@ public static class AnalyzeTool
             // names the type asked about: where it does not, none of its code uses the type, as
             // the answer says.
             if (namesType && host.Resolver.DeclaringBaseThrough(type, member_name, hint) is { } declaring)
-                return AnalyzeExternal(host, declaring, kind, member_name, hint, include_compiler_generated, limit);
+                return AnalyzeExternal(host, declaring, kind, member_name, hint, null, false, include_compiler_generated, limit);
 
             // A hint names a method, which is never a constant.
             if (hint.IsGiven)
@@ -1137,6 +1197,132 @@ public static class AnalyzeTool
         return (fieldListings is not null
             ? FormatAnswer(kind, display, fieldListings, include_compiler_generated, limit)
             : FormatExternalAnswer(host, kind, display, answer, include_compiler_generated, limit)) + trailing;
+    }
+
+    /// <summary>
+    /// call_sites on a method of a type another assembly defines: every call the assembly makes
+    /// to the overloads of <paramref name="member_name"/> it references, or to the one a hint
+    /// selects, with what each call passes. The calls and their arguments are in this assembly;
+    /// the parameters' names and defaults are in the other one, so a question by parameter is an
+    /// error where that assembly was not read.
+    /// </summary>
+    private static string ExternalCallSites(AssemblyHost host, SymbolResolver.ExternalTypeName type,
+        string member_name, SymbolResolver.MethodHint hint, string parameter_name, bool non_default_only, int limit)
+    {
+        CallSiteReport.RequireParameterName(parameter_name, non_default_only);
+        var (overloads, namesakes, missing, namesType, setterUses, constructorUses) = host.ScanReferences(type, scan =>
+        {
+            var members = scan.ReferencedMembers();
+            var setByName = scan.MembersSetByName();
+            var simpleName = type.LookupNames[0].Name;
+            IReadOnlyList<TypeUsageScanner.ReferencedMember> methods =
+                hint.IsGiven ? null : OverloadsReferenced(members, member_name, simpleName);
+            if (methods is null || methods.Count == 0)
+            {
+                // A hint selects one overload, and a name no method bears is another kind of
+                // member or none, as for any other question about a member.
+                var group = ResolveReferencedMember(members, setByName, type.Display, simpleName, member_name, hint);
+                if (group is not null)
+                    ValidateKind(AnalysisKind.CallSites, group.Category);
+                methods = group?.Parts ?? [];
+            }
+            // An attribute that sets a property by name calls its setter without any call, also
+            // where no row of the assembly names the setter.
+            var setter = SetterPropertyOf(member_name) is { } property
+                && setByName.Contains(new AttributeArgumentReader.NamedArgument(false, property))
+                ? scan.AttributeUses(new AttributeArgumentReader.NamedArgument(false, property))
+                : 0;
+            if (methods.Count == 0 && setter == 0)
+            {
+                var named = members.Count > 0 || setByName.Count > 0 || scan.IsNamed;
+                return ([], [], DescribeMissingMember(host.Resolver, named || scan.IsCompilerStored, members, setByName,
+                    type, member_name), named,
+                    0, (IReadOnlyDictionary<TypeUsageScanner.ReferencedMember, int>)null);
+            }
+            // The members a method's name in the header is told apart from: every method of its
+            // name the assembly references, before a hint selects one.
+            IReadOnlyList<TypeUsageScanner.ReferencedMember> sameName = methods.Count == 0
+                ? []
+                : members.Where(m => !m.IsField && m.Name == methods[0].Name).ToList();
+            IReadOnlyDictionary<TypeUsageScanner.ReferencedMember, int> applied = methods.ToDictionary(method => method,
+                method => method.Name == ".ctor" ? scan.AttributeUses([method]) : 0);
+            return (methods, sameName, (string)null, true, setter, applied);
+        });
+
+        if (missing is not null)
+        {
+            // A member the type inherits is named in the code by the base type that declares it.
+            if (namesType && host.Resolver.DeclaringBaseThrough(type, member_name, hint) is { } declaring)
+                return ExternalCallSites(host, declaring, member_name, hint, parameter_name, non_default_only, limit);
+            return FormatEmptyAnswer(AnalysisKind.CallSites, $"{type.Display}.{member_name}", missing);
+        }
+        if (overloads.Count == 0)
+            return $"No calls to {type.Display}.{member_name}\n" + CallSiteReport.NotShownAsAttribute(setterUses);
+
+        if (overloads.FirstOrDefault(method => method.Called is null) is { } unread)
+            throw new ArgumentException(
+                $"The signature of {type.Display}.{unread.Name} cannot be decoded, so its calls cannot be told from " +
+                "those of its overloads.");
+        if (!string.IsNullOrEmpty(parameter_name) && host.FindExternalType(type.LookupNames) is null)
+        {
+            var reason = UnreadLibrary.Reason(
+                type.LookupNames.Take(1).Select(name => (type.Display, host.UnreadLibrariesOf(name))));
+            throw new ArgumentException(
+                $"The names and defaults of the parameters of {type.Display}.{member_name} are in the library that " +
+                $"defines {type.Display}, and {reason}; omit {ParameterNames.ParameterName} and " +
+                $"{ParameterNames.NonDefaultOnly} to list every call with every argument.");
+        }
+
+        // Rows of two signatures can name one method, which is one target with the rows of both.
+        var byMethod = overloads
+            .GroupBy(method => method.Called, ReferenceEqualityComparer.Instance)
+            .Select(group => (Method: (IMethod)group.Key, Parts: group.ToList()))
+            .ToList();
+        var targets = byMethod
+            .Select(entry => new CallSiteFinder.ExternalTarget(entry.Method, [.. entry.Parts.SelectMany(part => part.References)]))
+            .ToList();
+        IReadOnlyList<TypeUsageScanner.ReferencedMember> PartsOf(IMethod method) =>
+            byMethod.First(entry => ReferenceEquals(entry.Method, method)).Parts;
+        // A method is named as the rows write it, as used_by names it, in full where another
+        // method of its name would read alike.
+        string Named(IMethod method)
+        {
+            var referenced = PartsOf(method)[0];
+            return $"{type.Display}." + ReferenceFormatter.NameAmong(referenced,
+                namesakes.Where(other => !ReferenceEquals(other, referenced)), (m, full) => Signature(m, full),
+                (m, signature) => ReferenceFormatter.ReferenceNames($"{type.Display}.{signature}", m.Name));
+        }
+        int UsesAsAttribute(IMethod method) =>
+            PartsOf(method).Sum(part => constructorUses[part]) + (method.Name == member_name ? setterUses : 0);
+        var answer = CallSiteReport.Format(host, targets, type.Display, Named, parameter_name, non_default_only,
+            limit, UsesAsAttribute);
+        // The line on keywords names only the methods the answer lists, which a parameter narrows.
+        IReadOnlyList<ISymbol> listed = [.. targets.Select(target => target.Method)
+            .Where(method => string.IsNullOrEmpty(parameter_name) || method.Parameters.Any(p => p.Name == parameter_name))];
+        return NotCheckedKeywords(host, listed, includeCompilerGenerated: true) is { } keywords
+            ? answer + "\n" + keywords
+            : answer;
+    }
+
+    /// <summary>
+    /// The methods of <paramref name="name"/> the assembly references on a type of another
+    /// assembly, without a hint, as <see cref="ResolveReferencedMember"/> reads a method name:
+    /// type parameters in brackets select a generic method by their count, a name without them
+    /// means the methods without type parameters where the name has both, and the type's own
+    /// name, <paramref name="simpleTypeName"/>, its constructors where no method bears it.
+    /// </summary>
+    private static List<TypeUsageScanner.ReferencedMember> OverloadsReferenced(
+        IReadOnlyList<TypeUsageScanner.ReferencedMember> members, string name, string simpleTypeName)
+    {
+        var methods = members.Where(m => !m.IsField).ToList();
+        if (!methods.Any(m => m.Name == name) && SymbolResolver.ReadTypeArgumentCount(name) is (var bare, { } count))
+            return methods.Where(m => m.Name == bare && m.TypeParameterCount == count).ToList();
+        var named = methods.Where(m => m.Name == name).ToList();
+        if (named.Any(m => m.TypeParameterCount == 0))
+            return named.Where(m => m.TypeParameterCount == 0).ToList();
+        if (named.Count == 0 && name == simpleTypeName)
+            return methods.Where(m => m.Name == ".ctor").ToList();
+        return named;
     }
 
     /// <summary>
@@ -1184,10 +1370,13 @@ public static class AnalyzeTool
     /// <summary>
     /// True if the assembly names the type anywhere, so an empty answer is an ordinary one.
     /// A reference row settles it at once; a core type written as a type code, or a type named
-    /// only by a <c>typeof</c> in an attribute, takes a scan for any use.
+    /// only by a <c>typeof</c> in an attribute, takes a scan for any use. The class of an attribute
+    /// the compiler never writes a row for, and an enum such an attribute takes, count as named
+    /// (<see cref="CompilerStoredAttributes"/>): where nothing uses it, the empty answer is the whole
+    /// answer.
     /// </summary>
     private static bool IsNamedAnywhere(TypeUsageScanner scan, AnalysisKind askedAlready) =>
-        scan.IsReferenced || (askedAlready != AnalysisKind.UsedBy && scan.UsedBy().Count > 0);
+        scan.IsReferenced || scan.IsCompilerStored || (askedAlready != AnalysisKind.UsedBy && scan.UsedBy().Count > 0);
 
     /// <summary>
     /// <see cref="FormatAnswer(AnalysisKind, string, IReadOnlyList{ISymbol}, bool, int)"/> for results

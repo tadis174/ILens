@@ -498,7 +498,7 @@ public sealed class AssemblyComparer
     /// <paramref name="typeName"/>; null where either assembly defines the type or neither finds
     /// an extension method, which leaves the question to <see cref="ResolveTypePair"/>. Throws
     /// where <see cref="TryResolveTypePair"/> does, for a name that fits no type of either assembly
-    /// exactly and finds a different one in each.
+    /// exactly and finds a different one in each or several in either.
     /// </summary>
     public ExtensionPair ResolveExtensionPair(string typeName, string methodName, SymbolResolver.MethodHint hint)
     {
@@ -601,7 +601,7 @@ public sealed class AssemblyComparer
     /// <summary>
     /// The type a name finds in each assembly, paired as <see cref="TryResolveTypePair"/> pairs
     /// them, null in one that lacks it. Throws when neither assembly defines it, as
-    /// <see cref="CompareType"/> does.
+    /// <see cref="CompareType"/> does, and where <see cref="TryResolveTypePair"/> throws.
     /// </summary>
     public (ITypeDefinition A, ITypeDefinition B) ResolveTypePair(string typeName)
     {
@@ -623,11 +623,13 @@ public sealed class AssemblyComparer
     /// only type of that name, so the name of a type one build alone has, such as a class that
     /// gains a type parameter, or a class nested in one that the other build makes generic beside
     /// a class of the old name without type parameters, would find the generic type of the other
-    /// build, and the two would be compared as one. Only where the name fits neither exactly does each assembly's lookup decide, and
-    /// types of two reflection names are then an error naming both, since the name means neither
-    /// more than the other. Whichever way the type is found, each assembly's side is its type of
-    /// that reflection name, so an assembly that defines it is not passed over where its own
-    /// lookup reads the name as a type it only references, as a class without type parameters
+    /// build, and the two would be compared as one. Only where the name fits neither exactly does
+    /// each assembly's lookup decide, and types of two reflection names are then an error naming
+    /// both, since the name means neither more than the other, as a name that matches several
+    /// types in either build, defined, referenced or forwarded, is an error naming each build's
+    /// (<see cref="SeveralTypes"/>). Whichever way the type is found, each assembly's side is its
+    /// type of that reflection name, so an assembly that defines it is not passed over where its
+    /// own lookup reads the name as a type it only references, as a class without type parameters
     /// that another library declares beside the generic class the assembly defines.
     /// </remarks>
     private (ITypeDefinition A, ITypeDefinition B) TryResolveTypePair(string typeName)
@@ -635,6 +637,8 @@ public sealed class AssemblyComparer
         var found = A.Resolver.DefinitionNamedExactly(typeName) ?? B.Resolver.DefinitionNamedExactly(typeName);
         if (found == null)
         {
+            if (A.Resolver.MatchesSeveral(typeName) || B.Resolver.MatchesSeveral(typeName))
+                throw SeveralTypes(typeName);
             var aType = A.Resolver.TryResolveType(typeName);
             var bType = B.Resolver.TryResolveType(typeName);
             if (aType != null && bType != null && aType.ReflectionName != bType.ReflectionName)
@@ -650,6 +654,32 @@ public sealed class AssemblyComparer
     /// <summary>The error for a type name that finds one type in A and another in B.</summary>
     private static ArgumentException TwoTypes(string typeName, string inA, string inB) =>
         new($"Type name '{typeName}' matches {inA} in A and {inB} in B. Name one as listed.");
+
+    /// <summary>
+    /// The error for a type name that matches several types in at least one build, which names
+    /// each build's types, or once for both where the builds match the same:
+    /// <c>Type name 'Command' matches 1 type in A and 2 in B. A defines Shop.Command. B defines
+    /// Shop.Command&lt;,&gt;, Shop.Command&lt;&gt;. Name one as listed.</c>, or <c>Type name
+    /// 'Badge' matches 2 types in each build: Shop.Alpha.Badge, Shop.Beta.Badge. Name one as
+    /// listed.</c>, the types in groups as in the first form where a build references or
+    /// forwards one of them.
+    /// </summary>
+    /// <remarks>
+    /// The lookup of one build alone would list that build's types as "this assembly"'s and leave
+    /// out the type the other build has under the name, which is often the one the caller means.
+    /// </remarks>
+    private ArgumentException SeveralTypes(string typeName)
+    {
+        var (bothA, bothB) = (A.Resolver.TypesMatching(typeName, "each build"), B.Resolver.TypesMatching(typeName, "each build"));
+        if (bothA.Count == bothB.Count && bothA.Groups == bothB.Groups)
+            return new($"Type name '{typeName}' matches {bothA.Count} types in each build: {bothA.Names ?? bothA.Groups}. " +
+                "Name one as listed.");
+        var (inA, inB) = (A.Resolver.TypesMatching(typeName, "A"), B.Resolver.TypesMatching(typeName, "B"));
+        var counted = $"{(inA.Count == 0 ? "no type" : inA.Count == 1 ? "1 type" : $"{inA.Count} types")} in A " +
+            $"and {(inB.Count == 0 ? "none" : inB.Count)} in B";
+        var types = string.Concat(new[] { inA.Groups, inB.Groups }.Where(text => text != null).Select(text => $" {text}."));
+        return new($"Type name '{typeName}' matches {counted}.{types} Name one as listed.");
+    }
 
     /// <summary>
     /// Find a method on the type in each assembly, matched by the same
@@ -1163,7 +1193,7 @@ public sealed class AssemblyComparer
     /// type of one full name read alike.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the disassembler writes a
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the disassembler writes a
     /// type reference's scope as <c>[name]</c> right before the type's name, in
     /// <c>InstructionOutputExtensions.WriteTo</c>. The case:
     /// DigestTests.LibraryMove_ReadsAsUnchanged.
@@ -1275,7 +1305,7 @@ public sealed class AssemblyComparer
     /// its property or event.
     /// </summary>
     /// <remarks>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>MethodBodyDisassembler</c>
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>MethodBodyDisassembler</c>
     /// disassembles a body that breaks off inside an instruction without an exception, so the
     /// comparison answers for it. The case: BrokenBodyTests.Compare_NamesTheMethodsWhoseCodeBreaksOff_WithTheBuilds.
     /// </remarks>
@@ -1387,7 +1417,7 @@ public sealed class AssemblyComparer
         var interfaces = string.Join(",",
             definition.GetInterfaceImplementations()
                 .Select(metadata.GetInterfaceImplementation)
-                .Select(implementation => (Decoding.OrNull(() => module.ResolveType(
+                .Select(implementation => (Decoding.OrNull(module, implementation.Interface, () => module.ResolveType(
                     implementation.Interface, context, implementation.GetCustomAttributes())) ?? SpecialType.UnknownType).ReflectionName)
                 .OrderBy(s => s, StringComparer.Ordinal));
         var parameters = string.Join(";", TypeWalker.OwnTypeParameters(type)
@@ -1400,7 +1430,7 @@ public sealed class AssemblyComparer
         // unknown, as ILSpy's DirectBaseTypes reads a base type the metadata reader cannot read,
         // so that one damaged type does not end the whole comparison.
         string BaseTypeName() =>
-            (Decoding.OrNull(() => module.ResolveType(definition.BaseType, context, metadata.GetCustomAttributes(handle)))
+            (Decoding.OrNull(module, definition.BaseType, () => module.ResolveType(definition.BaseType, context, metadata.GetCustomAttributes(handle)))
                 ?? SpecialType.UnknownType).ReflectionName;
     }
 

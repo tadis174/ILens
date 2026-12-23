@@ -8,11 +8,11 @@ The default fallback for an AI agent inspecting a compiled .NET assembly is to s
 
 | Task | `ilspycmd` cost | ILens tool | ILens cost |
 |------|----------------:|------------|-----------:|
-| List the public types in a namespace | 1,237,146 tokens | `find_types` | 987 tokens |
-| See the API surface of one mid-sized class | 1,237,146 tokens | `list_members` | 692 tokens |
-| Find which types expose a given method | 1,237,146 tokens | `find_methods` | 668 tokens |
+| List the public types in a namespace | 1,249,164 tokens | `find_types` | 987 tokens |
+| See the API surface of one mid-sized class | 1,249,164 tokens | `list_members` | 692 tokens |
+| Find which types expose a given method | 1,249,164 tokens | `find_methods` | 668 tokens |
 
-*Measured against `ICSharpCode.Decompiler.dll` 11.2.0.10050 on 2026-12-21; token figures are character counts divided by 4, not a real tokenizer.*
+*Measured against `ICSharpCode.Decompiler.dll` 11.3.0.10298 on 2026-12-23; token figures are character counts divided by 4, not a real tokenizer.*
 
 ILens turns assembly inspection into bounded, targeted lookups: list types in a namespace, list one type's members without bodies, find methods by name, decompile a single method body, search the decompiled code for a pattern, run cross-reference analysis (callers, overrides, implementations, extension methods, attribute usage), compare two builds, list what a Harmony mod patches. Each call returns a focused response — making it cheap enough to leave registered as an always-available tool.
 
@@ -30,7 +30,7 @@ To be clear: bug reports and feature requests about ILens belong on [the ILens i
 
 ## Installation
 
-**System requirements**: Windows 10/11, x64. The binary is self-contained — no separate .NET runtime install required.
+**System requirements**: Windows 10/11, x64, for the finished program. It is self-contained — no separate .NET runtime install required. On Linux and macOS, .NET developers can build ILens from the source, as described below.
 
 ```powershell
 winget install Tadis.ILens
@@ -39,6 +39,18 @@ winget install Tadis.ILens
 Standard winget portable install. The binary lands under `%LOCALAPPDATA%\Microsoft\WinGet\Packages\` and `ilens` becomes available on your user PATH automatically. No admin elevation needed.
 
 See the [user guide](https://tadis174.github.io/ILens/guide.html) for alternative installers, updating, and installation troubleshooting. On Windows 11 with Smart App Control on, Windows can refuse to start ILens, since `ILens.exe` is not signed; the guide's [Appendix C](https://tadis174.github.io/ILens/guide.html#appendix-install-troubleshooting) explains the block and the options.
+
+### Linux and macOS
+
+There is no finished download for Linux or macOS, but .NET developers can build ILens there with the .NET 10 SDK. Download the source code of the latest release from the [Releases page](https://github.com/tadis174/ILens/releases/latest), unpack it and run this in its folder:
+
+```bash
+dotnet build Core/Core.csproj -c Release
+```
+
+Then name the built program by its full path as `command` in `.mcp.json`. The guide's [Appendix A](https://tadis174.github.io/ILens/guide.html#build-from-source) gives that path and a known limit.
+
+ILens is used daily and tested by hand on Windows alone. On Linux and macOS only its automated tests run, on GitHub's machines after each release, so expect faults that Windows does not show, and please report them as [issues](https://github.com/tadis174/ILens/issues).
 
 ## Setup
 
@@ -59,7 +71,7 @@ Add an entry to `.mcp.json` in your project root. The installer adds `ilens` to 
 }
 ```
 
-Each `--allow-root` flag adds a directory tree from which assemblies may be loaded. **Without any `--allow-root` flags, the server cannot load any assemblies.** Tool calls supply the assembly path per request; the server validates that the path is inside one of the configured roots, rejects path traversal (`..`), resolves symbolic links and junctions before re-checking containment, and keeps its memory within a budget (default 200 MB, `--max-total-size <MB>`) by closing the assemblies used longest ago.
+Each `--allow-root` flag adds a directory tree from which assemblies may be loaded. **Without any `--allow-root` flags, the server cannot load any assemblies.** Tool calls supply the assembly path per request; the server validates that the path is inside one of the configured roots, rejects path traversal (`..`), resolves symbolic links and junctions before re-checking containment, and keeps its memory within a budget (default 512 MB, `--max-total-size <MB>`) by closing the assemblies used longest ago.
 
 Tool calls then specify which assembly to inspect:
 
@@ -93,7 +105,7 @@ A self-contained HTML user guide covers what this README does not:
 
 - **Per-tool reference** — every tool, every parameter (with `required` / `optional` flags and types), return shape, and full list of error conditions
 - **Alternative integration paths** — `claude mcp add` CLI command, Claude Desktop config
-- **Security model** — what's enforced (`--allow-root` mandatory, no traversal, no network, 200 MB memory budget, read-only), and what's not
+- **Security model** — what's enforced (`--allow-root` mandatory, no traversal, no network, 512 MB memory budget, read-only), and what's not
 - **Troubleshooting** — error string → likely cause mapping
 
 Read it online at **https://tadis174.github.io/ILens/guide.html**, or open the bundled `guide.html` from the release ZIP.

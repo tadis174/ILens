@@ -9,6 +9,13 @@
 # last built them. Relative paths, in -AllowRoot and in a call's arguments, are
 # taken from the current directory.
 #
+# The answers go to the output, as UTF-8 where a shell or another program redirects
+# it, and what the build prints goes to the error output, so that a saved output
+# holds the answers alone. Only a run that ends with exit code 2 adds a line to it,
+# [SETUP] or [FAIL], that says why, and after a [FAIL] the server's log. A PowerShell
+# session calls the script directly, since one that starts a pwsh for it can read the
+# UTF-8 in its console's code page.
+#
 # Modes (exactly one):
 #   -Tool <name> [-Arguments <hashtable or JSON object>]
 #                      One call. Prints the answer text and nothing else.
@@ -82,6 +89,18 @@ $ErrorActionPreference = 'Stop'
 # The dotnet build exit code is inspected via $LASTEXITCODE and mapped to this
 # script's own exit codes below — a non-zero native exit must not throw.
 $PSNativeCommandUseErrorActionPreference = $false
+# PowerShell writes a redirected output in the console's code page, such as 850, which
+# has no arrow and which a reader of UTF-8 cannot decode. A writer of its own gives the
+# process UTF-8, where [Console]::OutputEncoding would change the code page of the
+# console it shares with the shell that runs it, also for what that shell runs after it.
+# Not in a background job, whose process speaks PowerShell's own protocol over its
+# output: its host is not the ConsoleHost. PowerShell takes the writer up at its first
+# write, so it does not reach a process that has written something before.
+if ($Host.Name -eq 'ConsoleHost' -and [Console]::IsOutputRedirected) {
+    $utf8Output = [System.IO.StreamWriter]::new([Console]::OpenStandardOutput(), [System.Text.UTF8Encoding]::new($false))
+    $utf8Output.AutoFlush = $true
+    [Console]::SetOut($utf8Output)
+}
 # An error nothing below handles ends the script with 2. PowerShell's own exit
 # code for it is 1, which a caller would read as a tool's error answer.
 # Output cut short by the caller, as by Select-Object -First, stops the script at
@@ -136,10 +155,10 @@ elseif ($CallsFile) {
 }
 
 if (-not $ILensExe) {
-    # Everything the build prints goes to the host, so that this script's output
-    # stays the answers alone.
-    Write-Host "Building Core (Release)..."
-    dotnet build (Join-Path $repoRoot 'Core' 'Core.csproj') -c Release -v q | Out-Host
+    # Everything the build prints goes to the error output, since pwsh -File writes
+    # the host's lines to the same output as the answers.
+    [Console]::Error.WriteLine('Building Core (Release)...')
+    dotnet build (Join-Path $repoRoot 'Core' 'Core.csproj') -c Release -v q | ForEach-Object { [Console]::Error.WriteLine($_) }
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[SETUP] Core build failed."
         exit 2

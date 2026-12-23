@@ -329,6 +329,68 @@ namespace CallShapes.Forms
         public Shop Restock(Coin b) => new Shop { Front = { [1] = b } };
     }
 
+    /// <summary>A collection of coins that only <see cref="Rack"/>'s indexer hands out.</summary>
+    public class Tray : IEnumerable
+    {
+        public void Add(Coin coin) { }
+
+        IEnumerator IEnumerable.GetEnumerator() => new Coin[0].GetEnumerator();
+    }
+
+    /// <summary>
+    /// An indexer that returns a <see cref="Tray"/>, which <see cref="Racks.Stock"/> fills in an
+    /// initializer, <c>[0] = { a, b }</c>: the code reads the indexer once for each coin and adds
+    /// the coin to what it returns, and the decompiler writes the initializer as such.
+    /// </summary>
+    public class Rack
+    {
+        private readonly Tray[] _trays = { new Tray(), new Tray() };
+
+        public Tray this[int slot] => _trays[slot];
+    }
+
+    /// <summary>An indexer that returns a <see cref="Rack"/>, which holds trays in turn.</summary>
+    public class Shelves
+    {
+        private readonly Rack[] _racks = { new Rack(), new Rack() };
+
+        public Rack this[int shelf] => _racks[shelf];
+    }
+
+    /// <summary>A collection without an Add method of its own, which <see cref="BinExtensions"/> gives it.</summary>
+    public class Bin : IEnumerable
+    {
+        IEnumerator IEnumerable.GetEnumerator() => new Coin[0].GetEnumerator();
+    }
+
+    public static class BinExtensions
+    {
+        public static void Add(this Bin bin, Coin coin) { }
+    }
+
+    /// <summary>An indexer that returns a <see cref="Bin"/>.</summary>
+    public class BinRack
+    {
+        private readonly Bin[] _bins = { new Bin() };
+
+        public Bin this[int slot] => _bins[slot];
+    }
+
+    /// <summary>
+    /// Fills what an indexer returns: once with a tray's own Add, once a level deeper, through
+    /// an indexer whose rack holds trays, and once with an extension method's Add, which the
+    /// decompiler that reads call sites, with extension methods off, writes as a call after the
+    /// creation, BinExtensions.Add(binRack[0], a).
+    /// </summary>
+    public class Racks
+    {
+        public Rack Stock(Coin a, Coin b) => new Rack { [0] = { a, b } };
+
+        public Shelves Shelve(Coin a, Coin b) => new Shelves { [0] = { [1] = { a, b } } };
+
+        public BinRack Sort(Coin a) => new BinRack { [0] = { a } };
+    }
+
     /// <summary>A delegate type, which code creates without writing a call of its constructor.</summary>
     public delegate int Rate(int cents);
 

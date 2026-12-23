@@ -64,6 +64,7 @@ public sealed class TypeUsageScanner
     /// </summary>
     private readonly MetadataModule _inReferences;
     private NamedArgumentScan _setByName;
+    private IReadOnlyList<CompilerStoredAttributes.Stored> _stored;
 
     /// <summary>
     /// The bodies whose decompiled code shows the code of a body: the body itself, except for a
@@ -183,6 +184,28 @@ public sealed class TypeUsageScanner
     public bool IsReferenced => _references.Count > 0;
 
     /// <summary>
+    /// True if the assembly names the type, by a reference row or in what <see cref="UsedBy"/>
+    /// reads, so that its code can call a member through it. An enum only a stored attribute was
+    /// given a value of is not named: the value is a number.
+    /// </summary>
+    public bool IsNamed => IsReferenced || UsesNamingIt().Count > 0;
+
+    /// <summary>
+    /// What carries an attribute of the type that the compiler stores outside the attribute rows,
+    /// such as <c>[Serializable]</c> (<see cref="CompilerStoredAttributes"/>).
+    /// </summary>
+    public IReadOnlyList<CompilerStoredAttributes.Stored> Stored =>
+        _stored ??= CompilerStoredAttributes.Of(_module, _target.Matches).Carriers;
+
+    /// <summary>
+    /// True for the class of an attribute the compiler never writes a row for, and for an enum
+    /// such an attribute takes, so that an answer finding none needs no word on a name the assembly
+    /// does not hold. False where the assembly forwards the type, which an empty answer says.
+    /// </summary>
+    public bool IsCompilerStored =>
+        _target.Forward is null && CompilerStoredAttributes.IsKnown(_target.Matches);
+
+    /// <summary>
     /// What carries the attributes the last <see cref="UsedBy"/> could not decide on: each may
     /// name the type.
     /// </summary>
@@ -192,17 +215,28 @@ public sealed class TypeUsageScanner
 
     /// <summary>
     /// Every entity that uses the type: an entity carrying an attribute of the type or naming
-    /// it in an argument, a type deriving from it or implementing or constraining with it, a
-    /// method naming it in its signature, constraints or body, a field, property or event of the
-    /// type, and an enum whose underlying type it is. The places <c>TypeUsedByAnalyzer</c> looks.
+    /// it in an argument, one the compiler stores without a row
+    /// (<see cref="CompilerStoredAttributes"/>) included, a type deriving from it or implementing or
+    /// constraining with it, a method naming it in its signature, constraints or body, a field,
+    /// property or event of the type, and an enum whose underlying type it is. The places
+    /// <c>TypeUsedByAnalyzer</c> looks.
     /// What carries an attribute whose bytes did not decide whether it names the type is left in
     /// <see cref="UndecidedUses"/>.
     /// </summary>
-    public IReadOnlyList<ISymbol> UsedBy()
+    public IReadOnlyList<ISymbol> UsedBy() =>
+        [.. UsesNamingIt(),
+            .. CompilerStoredAttributes.GivenTheEnum(_module, _target.Matches).Carriers.Select(stored => stored.Carrier)];
+
+    /// <summary>
+    /// <see cref="UsedBy"/> without what carries a stored attribute that was given a value of the
+    /// type, an enum.
+    /// </summary>
+    private List<ISymbol> UsesNamingIt()
     {
         _arguments.Undecided.Clear();
         var results = AttributeCarriers.Of(_module, attribute =>
             Names(AttributeTypeOf(attribute)) || _arguments.NameTheType(attribute)).ToList();
+        results.AddRange(Stored.Select(stored => stored.Carrier));
         UndecidedUses = AttributeCarriers.UndecidedOf(_module, _arguments);
 
         foreach (var handle in _metadata.TypeDefinitions)
@@ -305,19 +339,12 @@ public sealed class TypeUsageScanner
             .ToList<ISymbol>();
 
     /// <summary>
-    /// Every entity the attribute is applied to. An attribute the compiler stores as a flag
-    /// rather than an attribute row, such as <c>[Serializable]</c>, is read from the flags,
-    /// as <c>AttributeAppliedToAnalyzer</c> does.
+    /// Every entity the attribute is applied to, by an attribute row or as the compiler stores
+    /// an attribute it writes no row for (<see cref="Stored"/>).
     /// </summary>
-    public IReadOnlyList<ISymbol> AppliedTo()
-    {
-        var builtin = Enum.GetValues<KnownAttribute>().FirstOrDefault(known =>
-            known != KnownAttribute.None && !known.IsCustomAttribute()
-            && _target.Matches(KnownAttributes.GetTypeName(known)));
-        return builtin == KnownAttribute.None
-            ? AttributeCarriers.Of(_module, attribute => IsTheType(AttributeTypeOf(attribute))).ToList()
-            : AppliedAsFlag(builtin).ToList();
-    }
+    public IReadOnlyList<ISymbol> AppliedTo() =>
+        [.. AttributeCarriers.Of(_module, attribute => IsTheType(AttributeTypeOf(attribute))),
+            .. Stored.Select(stored => stored.Carrier)];
 
     /// <summary>
     /// Every type implementing the interface: naming it among its interfaces, or implementing
@@ -443,7 +470,7 @@ public sealed class TypeUsageScanner
                 {
                     try
                     {
-                        called = _inReferences?.ResolveMethod(group.Value.Rows[0], default);
+                        called = Decoding.Checked(_inReferences?.ResolveMethod(group.Value.Rows[0], default));
                         if (called is not null)
                             called = _calls.Read(_inReferences, called, group.Value.Rows,
                                 row => _inReferences.ResolveMethod(row, default));
@@ -483,6 +510,25 @@ public sealed class TypeUsageScanner
     }
 
     /// <summary>
+    /// The number of attributes applied through one of <paramref name="constructors"/>, each
+    /// counted, also where one carrier holds several.
+    /// </summary>
+    public int AttributeUses(IEnumerable<ReferencedMember> constructors)
+    {
+        var rows = constructors.SelectMany(c => c.References).ToHashSet();
+        return AttributeCarriers.Count(_module, attribute =>
+            attribute.Constructor.Kind == HandleKind.MemberReference
+            && rows.Contains((MemberReferenceHandle)attribute.Constructor));
+    }
+
+    /// <summary>
+    /// The number of attributes that set <paramref name="member"/> of the type by name, each
+    /// counted, also where one carrier holds several.
+    /// </summary>
+    public int AttributeUses(AttributeArgumentReader.NamedArgument member) =>
+        AttributeCarriers.Count(_module, SetByName.Sets(member));
+
+    /// <summary>
     /// The scan for the attributes that set a member of the type by name, as in
     /// <c>[Label(Text = "x")]</c>. Such an attribute names the member in its bytes alone, so
     /// no reference row shows that the assembly uses it.
@@ -490,10 +536,19 @@ public sealed class TypeUsageScanner
     public NamedArgumentScan SetByName => _setByName ??= NamedArgumentScan.ForClass(_module, _inReferences, IsTheType);
 
     /// <summary>
-    /// What carries the attributes that set <paramref name="member"/> of the type by name.
+    /// The fields and properties of the type that attributes set by name, those of an attribute
+    /// stored outside the attribute rows (<see cref="Stored"/>) among them.
+    /// </summary>
+    public IReadOnlyList<AttributeArgumentReader.NamedArgument> MembersSetByName() =>
+        [.. SetByName.Members().Concat(Stored.SelectMany(stored => stored.Sets ?? [])).Distinct()];
+
+    /// <summary>
+    /// What carries the attributes that set <paramref name="member"/> of the type by name, those
+    /// stored outside the attribute rows (<see cref="Stored"/>) among them.
     /// </summary>
     public IReadOnlyList<ISymbol> CarriersOf(AttributeArgumentReader.NamedArgument member) =>
-        AttributeCarriers.Of(_module, SetByName.Sets(member)).ToList();
+        [.. AttributeCarriers.Of(_module, SetByName.Sets(member)),
+            .. Stored.Where(stored => stored.Sets?.Contains(member) == true).Select(stored => stored.Carrier)];
 
     /// <summary>
     /// Every method that reads, or that writes, one of <paramref name="fields"/>, found by
@@ -752,42 +807,6 @@ public sealed class TypeUsageScanner
         _ => default,
     };
 
-    /// <summary>
-    /// The entities carrying an attribute the compiler stores as a flag, looked for on the
-    /// kinds of entity <c>AttributeAppliedToAnalyzer</c> looks at for it.
-    /// </summary>
-    /// <remarks>
-    /// ILSpy turns each such flag into an attribute of the entity, but its own
-    /// <c>HasAttribute</c> then recognizes the attribute only through the attribute type's
-    /// definition. The core library ILens loads defines none of these types, so it answers
-    /// false for all of them. The attribute ILSpy builds from the flag still carries the
-    /// type's name, so it is recognized by that, and ILSpy's rules for which flags make which
-    /// attribute still apply.
-    /// </remarks>
-    private IEnumerable<ISymbol> AppliedAsFlag(KnownAttribute attribute)
-    {
-        var types = _module.TypeDefinitions.ToList();
-        IEnumerable<ISymbol> Methods() => types.SelectMany(t => t.DeclaredMethods())
-            .Where(m => Carries(m.GetAttributes())).Select(SymbolOf);
-        IEnumerable<ISymbol> Parameters() => types.SelectMany(t => t.DeclaredMethods())
-            .Where(m => m.Parameters.Any(p => Carries(p.GetAttributes()))).Select(SymbolOf);
-        IEnumerable<ISymbol> Fields() => types.SelectMany(t => t.Fields).Where(f => Carries(f.GetAttributes()));
-
-        return attribute switch
-        {
-            KnownAttribute.Serializable or KnownAttribute.ComImport or KnownAttribute.StructLayout =>
-                types.Where(t => Carries(t.GetAttributes())),
-            KnownAttribute.DllImport or KnownAttribute.PreserveSig or KnownAttribute.MethodImpl => Methods(),
-            KnownAttribute.FieldOffset or KnownAttribute.NonSerialized => Fields(),
-            KnownAttribute.MarshalAs => Fields().Concat(Parameters()),
-            KnownAttribute.In or KnownAttribute.Out or KnownAttribute.Optional => Parameters(),
-            KnownAttribute.IndexerName => types.SelectMany(t => t.Properties).Where(p => Carries(p.GetAttributes())),
-            _ => [],
-        };
-
-        bool Carries(IEnumerable<IAttribute> attributes) => attributes.Any(a => IsTheType(a.AttributeType));
-    }
-
     // --- Decoders --------------------------------------------------------------------
 
     /// <summary>
@@ -866,7 +885,7 @@ public sealed class TypeUsageScanner
         public IType GetGenericInstantiation(IType genericType, ImmutableArray<IType> typeArguments) =>
             new ParameterizedType(genericType, typeArguments);
         public IType GetArrayType(IType elementType, ArrayShape shape) =>
-            new ArrayType(_module.Compilation, elementType, shape.Rank);
+            Decoding.Checked<IType>(new ArrayType(_module.Compilation, elementType, shape.Rank));
         public IType GetSZArrayType(IType elementType) => new ArrayType(_module.Compilation, elementType);
         public IType GetByReferenceType(IType elementType) => new ByReferenceType(elementType);
         public IType GetPointerType(IType elementType) => new PointerType(elementType);

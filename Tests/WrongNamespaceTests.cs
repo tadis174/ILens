@@ -184,6 +184,30 @@ public sealed class WrongNamespaceTests : IClassFixture<ILensServerFixture>
         Assert.StartsWith("9 users of ExternalLib.Extended.Kettle", text);
     }
 
+    // CallShapes writes these types as type codes in its signatures.
+    [Theory]
+    [InlineData("Boolean", "System.Boolean")]
+    [InlineData("bool", "System.Boolean")]
+    [InlineData("Int32", "System.Int32")]
+    [InlineData("int", "System.Int32")]
+    [InlineData("string", "System.String")]
+    [InlineData("nint", "System.IntPtr")]
+    public async Task Analyze_OnACoreTypeWithoutItsNamespace_AnswersAsForItsFullName(string typeName, string fullName)
+    {
+        string users = await Analyze(typeName, "used_by");
+        Assert.Matches($@"^[\d,]+ users of {fullName}:", users);
+        Assert.Equal(await Analyze(fullName, "used_by"), users);
+        // No visible member of CallShapes exposes System.IntPtr, so only the two answers are compared.
+        Assert.Equal(await Analyze(fullName, "exposed_by"), await Analyze(typeName, "exposed_by"));
+
+        async Task<string> Analyze(string name, string kind)
+        {
+            var result = await _server.Client.CallToolAsync("analyze",
+                new Dictionary<string, object?> { ["assembly"] = _callShapesPath, ["type_name"] = name, ["kind"] = kind });
+            return ((TextContentBlock)result.Content[0]).Text;
+        }
+    }
+
     [Fact]
     public async Task Compare_OnANameWithoutItsNamespace_FindsTheTypeInTheBuildThatHasIt()
     {
@@ -209,6 +233,52 @@ public sealed class WrongNamespaceTests : IClassFixture<ILensServerFixture>
 
         Assert.True(result.IsError, $"Expected an error, got: {text}");
         Assert.Equal($"Error: ArgumentException: Type 'Kettle' is not defined in either assembly; it comes from {Origin}.", text);
+    }
+
+    [Fact]
+    public async Task Compare_OnANameWithoutItsNamespace_ThatMatchesTheSameTypesInEachBuild_NamesThemOnce()
+    {
+        var (result, text) = await CallToolExpectingError("compare", new()
+        {
+            ["assembly_a"] = _callShapesPath,
+            ["assembly_b"] = _callShapesPath,
+            ["type_name"] = "Badge",
+        });
+
+        Assert.True(result.IsError, $"Expected an error, got: {text}");
+        Assert.Equal(
+            $"Error: ArgumentException: Type name 'Badge' matches 2 types in each build: {Badges}. Name one as listed.",
+            text);
+    }
+
+    // A name that matches several types a build only references is refused as the other tools
+    // refuse it, rather than read as one type that comes from either library.
+    [Fact]
+    public async Task Compare_OnANameWithoutItsNamespace_ThatMatchesSeveralTypesABuildReferences_NamesEachBuildsTypes()
+    {
+        string a = ForwardingAssembly.Write(_folder, $"TwoKettles_{Guid.NewGuid():N}", new Version(1, 0, 0, 0),
+            "Core", new Version(3, 0, 0, 0), forwarded: [], referenced: [("Old", "Kettle"), ("New", "Kettle")], defined: []);
+        string b = ForwardingAssembly.Write(_folder, $"OneKettle_{Guid.NewGuid():N}", new Version(1, 0, 0, 0),
+            "Core", new Version(3, 0, 0, 0), forwarded: [], referenced: [("New", "Kettle")], defined: []);
+        try
+        {
+            var (result, text) = await CallToolExpectingError("compare", new()
+            {
+                ["assembly_a"] = a,
+                ["assembly_b"] = b,
+                ["type_name"] = "Kettle",
+            });
+
+            Assert.True(result.IsError, $"Expected an error, got: {text}");
+            Assert.Equal(
+                "Error: ArgumentException: Type name 'Kettle' matches 2 types in A and 1 in B. A references New.Kettle, " +
+                "Old.Kettle from Core, Version=3.0.0.0. B references New.Kettle from Core, Version=3.0.0.0. Name one as listed.",
+                text);
+        }
+        finally
+        {
+            BurstShapedAssembly.TryDelete(a, b);
+        }
     }
 
     [Fact]

@@ -1,6 +1,10 @@
 using System.Reflection;
 using ExternalLib.Versions;
 
+// The form the compiler itself adds for unsafe code.
+[assembly: System.Security.Permissions.SecurityPermission(
+    System.Security.Permissions.SecurityAction.RequestMinimum, SkipVerification = true)]
+
 namespace ModernUser
 {
     /// <summary>

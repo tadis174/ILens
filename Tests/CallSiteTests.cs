@@ -471,7 +471,8 @@ public sealed class CallSiteTests : IClassFixture<ILensServerFixture>
     }
 
     // An initializer that fills what a property holds, a collection or the places of an indexer,
-    // reads the property once for each entry and never sets it.
+    // reads the property once for each entry and never sets it, and so does one that fills what
+    // an indexer returns, [0] = { a, b }.
     [Theory]
     [InlineData("Till", "get_Spare",
         "2 calls to " + Forms + "Till.get_Spare():\n" +
@@ -482,6 +483,19 @@ public sealed class CallSiteTests : IClassFixture<ILensServerFixture>
     [InlineData("Shop", "get_Front",
         "1 call to " + Forms + "Shop.get_Front():\n" + Forms + "Shop.Restock(Coin)\n  Front = { [1] = b }")]
     [InlineData("Shop", "set_Front", "No calls to " + Forms + "Shop.set_Front(Showcase)")]
+    [InlineData("Rack", "get_Item",
+        "4 calls to " + Forms + "Rack.get_Item(int):\n" +
+        Forms + "Racks.Shelve(Coin, Coin)\n  [1] = { a }\n  [1] = { b }\n" +
+        Forms + "Racks.Stock(Coin, Coin)\n  [0] = { a }\n  [0] = { b }")]
+    [InlineData("Shelves", "get_Item",
+        "2 calls to " + Forms + "Shelves.get_Item(int):\n" +
+        Forms + "Racks.Shelve(Coin, Coin)\n  [0] = { [1] = { a, b } }\n  [0] = { [1] = { a, b } }")]
+    [InlineData("Tray", "Add",
+        "4 calls to " + Forms + "Tray.Add(Coin):\n" +
+        Forms + "Racks.Shelve(Coin, Coin)\n  { a }\n  { b }\n" +
+        Forms + "Racks.Stock(Coin, Coin)\n  { a }\n  { b }")]
+    [InlineData("BinRack", "get_Item",
+        "1 call to " + Forms + "BinRack.get_Item(int):\n" + Forms + "Racks.Sort(Coin)\n  binRack[0]")]
     public async Task FindCallSites_OnAPropertyAnInitializerFills_ShowsTheGetterForEachEntry(
         string typeName, string accessor, string expected)
     {

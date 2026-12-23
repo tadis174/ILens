@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ILens 16 — User Guide</title>
+<title>ILens 17 — User Guide</title>
 <style>
 :root {
   --brand-green:        #008800;
@@ -151,7 +151,7 @@ ul.tight li { margin: 0.3rem 0; }
   </div>
   <div class="header-text">
     <h1>ILens</h1>
-    <p class="version">Version 16 — user guide</p>
+    <p class="version">Version 17 — user guide</p>
     <p class="tagline">MCP server for inspecting .NET assemblies</p>
   </div>
 </div>
@@ -193,8 +193,8 @@ generic <code>Bash</code> tool. Both dump an entire file as text. That output st
 agent's context as input tokens and is sent again on every later turn, so inspecting a single
 class can cost thousands of tokens, and the cost recurs for the rest of the session.</p>
 
-<p>The target measured below is <code>ICSharpCode.Decompiler.dll</code> 11.2.0.10050, a 3.0 MB
-assembly with 749 public types. A full decompile of it costs the same however narrow the
+<p>The target measured below is <code>ICSharpCode.Decompiler.dll</code> 11.3.0.10298, a 3.0 MB
+assembly with 750 public types. A full decompile of it costs the same however narrow the
 question is, which is why the baseline column repeats.</p>
 
 <table>
@@ -202,14 +202,14 @@ question is, which is why the baseline column repeats.</p>
 <tr><th>Task</th><th class="num"><code>ilspycmd</code> cost</th><th>ILens tool</th><th class="num">ILens cost</th></tr>
 </thead>
 <tbody>
-<tr><td>List the public types in a namespace</td><td class="num">1,237,146 tokens</td><td><code>find_types</code></td><td class="num">987 tokens</td></tr>
-<tr><td>See the API surface of one mid-sized class</td><td class="num">1,237,146 tokens</td><td><code>list_members</code></td><td class="num">692 tokens</td></tr>
-<tr><td>Find which types expose a given method</td><td class="num">1,237,146 tokens</td><td><code>find_methods</code></td><td class="num">668 tokens</td></tr>
+<tr><td>List the public types in a namespace</td><td class="num">1,249,164 tokens</td><td><code>find_types</code></td><td class="num">987 tokens</td></tr>
+<tr><td>See the API surface of one mid-sized class</td><td class="num">1,249,164 tokens</td><td><code>list_members</code></td><td class="num">692 tokens</td></tr>
+<tr><td>Find which types expose a given method</td><td class="num">1,249,164 tokens</td><td><code>find_methods</code></td><td class="num">668 tokens</td></tr>
 </tbody>
 </table>
 
-<p class="caption">Measured against <code>ICSharpCode.Decompiler.dll</code> 11.2.0.10050 on
-2026-12-21; token figures are character counts divided by 4, not a real tokenizer.</p>
+<p class="caption">Measured against <code>ICSharpCode.Decompiler.dll</code> 11.3.0.10298 on
+2026-12-23; token figures are character counts divided by 4, not a real tokenizer.</p>
 
 <p>ILens turns assembly inspection into bounded, targeted lookups instead of full-file dumps —
 which is what makes it cheap enough to leave registered as an always-available tool.</p>
@@ -251,8 +251,9 @@ The upstream maintainers should not have to inherit downstream problems on top o
 
 <h2 id="install">Installation</h2>
 
-<p><strong>System requirements:</strong> Windows 10/11, x64. The binary is self-contained — no
-separate .NET runtime install is required.</p>
+<p><strong>System requirements:</strong> The finished program needs Windows 10/11, x64. It is
+self-contained — no separate .NET runtime install is required. .NET developers on Linux and macOS
+can build ILens from the source, see <a href="#build-from-source">Appendix A</a>.</p>
 
 <h3>Recommended: winget</h3>
 
@@ -385,9 +386,10 @@ so one moved while the server runs is refused until a restart, and a root whose 
 resolved, such as one below a folder the server may not list, stops the server at startup.</li>
 <li>Path-traversal segments (<code>..</code>) are rejected outright.</li>
 <li>ILens's memory, as Windows charges it to the process, is bounded by a budget (default
-200 MB, set with <code>--max-total-size &lt;MB&gt;</code>): when a call ends above it, ILens
-closes the assemblies used longest ago until it is back under three quarters of it, so the
-budget can be exceeded only while calls run; an assembly that alone needs more is reopened for
+512 MB, set with <code>--max-total-size &lt;MB&gt;</code>). The budget covers the whole server
+process, and each client session runs a server of its own, so it applies once per session. When a
+call ends above it, ILens closes the assemblies used longest ago until it is back under three
+quarters of it, so the budget can be exceeded only while calls run; an assembly that alone needs more is reopened for
 each call, one whose file alone is larger than the budget is refused, and the decompiled text
 <code>search_code</code> keeps for later searches takes at most a quarter of the budget. The
 references inside the roots, which ILens holds in memory, count toward the budget, each once,
@@ -464,7 +466,7 @@ ICSharpCode.Decompiler.Metadata.AssemblyNameReference
 ICSharpCode.Decompiler.Metadata.AssemblyReference
 ICSharpCode.Decompiler.Metadata.AssemblyReferenceClassifier
 ... (41 more; raise limit to see all)
-Not shown: 12 internal or private</code></pre>
+Not shown: 13 internal or private</code></pre>
 <p>The last line is the one <code>find_types</code>, <code>find_methods</code> and
 <code>list_members</code> end with when their accessibility filter left matches out, so that a
 list without a private member does not read as "the type has none"; with
@@ -543,8 +545,15 @@ written in both builds, so a class only one build has is answered as that build'
 without brackets or without its namespace that finds a different class in each build is an error
 naming both, also with <code>member_name</code>:
 <code>Type name 'BaseShift.Arity.Crate' matches BaseShift.Arity.Crate&lt;&gt; in A and
-BaseShift.Arity.Crate&lt;,&gt; in B. Name one as listed.</code> An array type written as C#
-writes it, <code>byte[]</code> or <code>Shop.Part[][,]</code>, is taken by <code>analyze</code>
+BaseShift.Arity.Crate&lt;,&gt; in B. Name one as listed.</code> A name that matches several types
+in either build, defined, referenced or forwarded, is an error naming each build's types:
+<code>Type name 'Command' matches 1 type in A and 2 in B. A defines BaseShift.Arity.Command. B
+defines BaseShift.Arity.Command&lt;,&gt;, BaseShift.Arity.Command&lt;&gt;. Name one as listed.</code>
+Where both builds match the same types, it names them once: <code>Type name 'Badge' matches 2 types
+in each build: CallShapes.Namesakes.Alpha.Badge, CallShapes.Namesakes.Beta.Badge. Name one as
+listed.</code>, in groups, <code>each build defines ...; it references ...</code>, where a build
+references or forwards one. An array type written as C# writes it, <code>byte[]</code> or
+<code>Shop.Part[][,]</code>, is taken by <code>analyze</code>
 with kind <code>extension_methods</code> and by <code>decompile</code>, <code>analyze</code> and
 <code>compare</code> with <code>member_name</code>, to find the extension methods code can call
 on such an array; every other question refuses it.</p>
@@ -563,7 +572,10 @@ CallShapes.Namesakes.Beta.Badge. Name one as listed.</code> A name under a names
 not in, such as <code>CallShapes.Badge</code>, is the error <code>Type not found: ...</code>, which
 names the types of that name. The element of an array type may leave out its namespace too, as in
 <code>Reel[]</code> for <code>CallShapes.Arrays.Reel[]</code>. <code>digest_types</code> reads
-each name in <code>type_names</code> as the other tools read <code>type_name</code>.</p>
+each name in <code>type_names</code> as the other tools read <code>type_name</code>.
+<code>analyze</code> also takes a core type by its short name or its C# keyword, so
+<code>Boolean</code> and <code>bool</code> both answer for <code>System.Boolean</code>, unless the
+assembly has a type of that name.</p>
 
 <p id="conv-member-lookup"><strong>Member lookup.</strong> <code>decompile</code>,
 <code>analyze</code> and <code>compare</code> find a member of <code>type_name</code> by
@@ -803,7 +815,8 @@ Version=2.0.0.0.</code> for the test assembly <code>CallShapes.dll</code>, and <
 is not defined in this assembly, which forwards it to System.Private.CoreLib,
 Version=10.0.0.0.</code> for the .NET runtime's <code>System.Runtime.dll</code>.
 <code>analyze</code> answers questions about such a type from the inspected assembly's own
-references to it, <code>list_members</code> with <code>include_inherited</code> reads the members
+references to it, also with <code>call_sites</code>, which lists every call to one of its methods
+with the arguments, <code>list_members</code> with <code>include_inherited</code> reads the members
 of base classes and base interfaces another assembly defines, and <code>decompile</code>,
 <code>analyze</code> and <code>compare</code> find by name an extension method the inspected
 assembly declares for such a type, as through a type it defines.</p>
@@ -1354,7 +1367,17 @@ An attribute names a type when its class is that type or names it as a type argu
 an argument names it: a <code>typeof</code> on its own, in an array or of a type built from it,
 as <code>typeof(List&lt;Part&gt;)</code> names <code>Part</code>, or a value of it for an enum.
 So <code>used_by</code> on an attribute class lists every place the attribute is applied, and on
-an enum every place that carries an attribute given a value of it. An enum value in an attribute
+an enum every place that carries an attribute given a value of it. That includes the enums of the
+attributes a compiler stores outside the attribute rows (below), such as
+<code>UnmanagedType</code> and <code>VarEnum</code> for <code>MarshalAs</code>,
+<code>LayoutKind</code> and <code>CharSet</code> for <code>StructLayout</code>,
+<code>CallingConvention</code> and <code>CharSet</code> for <code>DllImport</code>,
+<code>MethodImplOptions</code> and <code>MethodCodeType</code> for <code>MethodImpl</code>,
+<code>AssemblyNameFlags</code> and <code>AssemblyHashAlgorithm</code> on the assembly,
+<code>SecurityAction</code>, and an enum a security attribute sets by name. So
+<code>used_by</code> on <code>UnmanagedType</code> lists every field, and every method with a
+parameter or return value, that carries <code>MarshalAs</code>. A layout or calling convention
+that stands there without an attribute does not count. An enum value in an attribute
 is read at any width, whether or not the enum's assembly can be loaded. Where an attribute's
 bytes fit two widths and the two readings disagree on whether it names the type, its carrier is
 not listed, and the answer ends with a line such as <code>Not checked: whether
@@ -1375,6 +1398,24 @@ base attribute class another assembly defines. Where a base class cannot be load
 is answered, and an answer without any result ends with <code>Not checked: whether
 ExternalUser.DerivedWidget is an attribute; its base class ExternalLib.Widget was not read, since
 ILens could not load ExternalLib, Version=1.0.0.0</code>.</p>
+<p><strong>Attributes stored outside the attribute rows.</strong> A compiler stores some
+attributes as flags or table rows, such as <code>Serializable</code>, <code>StructLayout</code>,
+<code>DllImport</code> and <code>MarshalAs</code>, some in the assembly's header, such as
+<code>AssemblyVersion</code>, <code>TypeForwardedTo</code> as a type forward, and security
+attributes such as <code>SecurityPermission</code> as declarative security.
+<code>applied_to</code> and <code>used_by</code> on the attribute's class list what carries such
+an attribute as well, a method for a <code>MarshalAs</code> on its return value and the assembly
+for a version other than 0.0.0.0. The class is found by its name without the namespace too.
+<code>applied_to</code>, <code>used_by</code> and <code>assigned_by</code> leave out what the C#
+compiler writes unasked: the layout it gives an empty struct, <code>StructLayout(LayoutKind.Sequential,
+Size = 1)</code>, which <code>decompile</code> shows, the implementation flags of an imported COM
+class's constructor, and the <code>SecurityPermission</code> with <code>SkipVerification</code> it
+adds to an assembly that allows unsafe code. A layout someone wrote on an empty struct in exactly
+that form is left out as well, since the assembly cannot show the difference; an empty struct of
+another size is listed. Where a damaged file holds an attribute that cannot be decoded, the attributes
+of the member that carries it are not read, and the answer ends with a line such as <code>Not checked:
+whether StoredAttributes.Native.WithoutError() carries
+System.Runtime.InteropServices.DllImportAttribute; an attribute on it cannot be decoded</code>.</p>
 <p><strong>Who uses a method.</strong> <code>used_by</code> on a method lists the members whose
 code names the method itself: a call, a <code>new</code>, or a reference to it as a delegate. A
 call of a base class's member that the method hides names that member and is listed under it. C#
@@ -1387,14 +1428,19 @@ introduced the method in most calls and an override in some. So <code>used_by</c
 <code>CallShapes.BaseCalls.Gate.Pass&lt;T&gt;(T)</code> lists
 <code>CallShapes.BaseCalls.Porter.Hand(Vault)</code>, whose call <code>vault.Pass(5)</code> the
 compiler wrote as a call to the override in <code>Vault</code>. This holds for a method the
-inspected assembly defines; for a method of another assembly's class, the answer lists what
-names that method itself, so a call that names an override of it stands under that override. A
+inspected assembly defines; for a method of another assembly's class, <code>used_by</code> and
+<code>call_sites</code> list what names that method itself, so a call that names an override of it
+stands under that override. A
 call through <code>base.</code> inside a lambda, an iterator or an async method counts under the
 member it is written in, although the compiler moves it into a method of its own. On a
 constructor, what carries an attribute applied through exactly that constructor counts beside
 the code that calls it, an attribute on a lambda or a local function under the method it is
 written in. This tells the constructors of an attribute class apart, where
-<code>applied_to</code> on the class lists every place the attribute is applied.</p>
+<code>applied_to</code> on the class lists every place the attribute is applied. For an attribute
+stored outside the attribute rows, <code>used_by</code> and <code>call_sites</code> on
+<code>.ctor</code> end with a line such as <code>Not checked: whether
+System.Runtime.InteropServices.DllImportAttribute goes through .ctor where applied_to lists it; the
+compiler stores no constructor for it</code>.</p>
 <p><strong>Fields.</strong> <code>read_by</code> and <code>assigned_by</code> on a field follow
 every use of it, including the uses that take its address: calling a method on a struct field,
 passing the field by <code>ref</code>, or writing one of its members. When the code that
@@ -1478,8 +1524,12 @@ is known from the attributes alone. Where ILens cannot read the library that say
 attribute class inherits the name, the answer ends with a line such as <code>Not checked: whether
 ExternalLib.OwnTraitAttribute, ExternalLib.SubTraitAttribute inherit Kind from
 ExternalLib.TraitAttribute; ILens could not load ExternalLib, Version=1.0.0.0</code>. An
-attribute the compiler stores as flags or table rows rather than as an attribute, such as
-<code>StructLayout</code>, <code>DllImport</code> and <code>MarshalAs</code>, is not read.</p>
+attribute stored outside the attribute rows counts as well: <code>assigned_by</code> on
+<code>SetLastError</code> of <code>DllImportAttribute</code> lists the methods whose
+<code>DllImport</code> sets it. What a security attribute sets is not read, and the answer ends
+with a line such as <code>Not checked: whether
+System.Security.Permissions.SecurityPermissionAttribute sets SkipVerification where applied_to
+lists it; ILens does not read what declarative security sets</code>.</p>
 <p><strong>What a member uses.</strong> <code>uses</code> lists the members a method's code uses
 and the types it names outright. The code of its lambdas, local functions, iterator and async
 body counts as its own, a call through <code>base.</code> there included. In an F# assembly, so
@@ -1614,8 +1664,8 @@ their members:</p>
 <code>foreach</code>, each as the loop's head: <code>foreach (Coin item in till)</code></li>
 <li>the <code>Add</code> call behind an entry of a collection initializer, the entry in braces:
 <code>{ b, "note" }</code></li>
-<li>the getter an initializer calls for each entry it puts into what a property holds:
-<code>Spare = { a }</code></li>
+<li>the getter an initializer calls for each entry it puts into what a property holds or an
+indexer returns: <code>Spare = { a }</code>, <code>[0] = { a }</code></li>
 <li>the getter a property pattern calls: <code>{ Empty: false }</code></li>
 <li>the <code>Deconstruct</code> call of a deconstruction: <code>var (num2, flag2) = till</code></li>
 <li>the base constructor call a constructor does not write: <code>: base()</code></li>
@@ -1642,6 +1692,29 @@ setter, the answer keeps to calls and ends with a line that counts the attribute
 the constructor or setting the property by name, as for a constructor of an attribute class of
 <code>ExternalUser.dll</code>: <code>Not shown: 9 uses as an attribute; used_by lists
 them</code>. For one use the line ends <code>used_by lists it</code>.</p>
+<p>On a method of a type another assembly defines, <code>call_sites</code> lists the calls the
+inspected assembly makes to every overload of the name it references, or to the one a hint
+selects, and counts them against the IL in the same way, so an empty answer is a proof of absence
+here too. The type's own name means its constructors. A single method is named as
+<code>used_by</code> names it, such as <code>ExternalLib.Gadget&lt;&gt;.Add(!0)</code>. Asked of
+<code>ExternalUser.dll</code> with the folder of <code>ExternalLib.dll</code> outside the
+allow-roots:</p>
+<pre><code>2 calls to ExternalLib.Widget.Paint (2 overloads):
+ExternalUser.Consumer.MakeWidget()
+  val.Paint()
+  val.Paint(2)</code></pre>
+<p>Each call is counted under the declaration it names, so a call that names an override the
+inspected assembly declares is not one of them. <code>parameter_name</code> and
+<code>non_default_only</code> need the library that defines the type: with its folder as an
+allow-root, <code>parameter_name</code> <code>times</code> answers <code>1 call to
+ExternalLib.Widget.Paint(int), argument for times:</code> with the argument <code>2</code> beneath
+<code>ExternalUser.Consumer.MakeWidget()</code>, and without it the question is an error. Where
+the library is not read, a call through <code>base.</code> in a lambda stands in the <code>Not
+shown:</code> block, since the decompiler then writes the method the compiler added for the call
+apart. Many calls into the core library stand in that block too, because C# writes them in other
+syntax: those of async machinery, a field-like event's accessors, <code>lock</code>,
+<code>typeof</code>, string interpolation, <code>using</code>, and the <code>Dispose</code> of a
+<code>foreach</code>.</p>
 <p><strong>Overrides.</strong> <code>overridden_by</code> lists the members that override the one
 asked about, directly or through further overrides, an override that returns a more specific type
 included; an override of a member declared anew with <code>new virtual</code> stands under that
@@ -1662,8 +1735,8 @@ Override: code can call CallShapes.Creature.Die(int) instead; listed are those c
 listed; 'call_sites' lists those calls whose receiver's type is CallShapes.Animal or derives from
 it.</code>, naming the accessors for a property or an event. The line says "can call", since a
 call whose compiled form names the override itself stands in the list above it. When the
-declaration lies in another assembly, the line says so, and <code>call_sites</code> cannot count
-the calls made through it: <code>Override: code can call the ExternalLib.Widget member it
+declaration lies in another assembly, the line says so, and <code>call_sites</code> on the override
+leaves out the calls made through it: <code>Override: code can call the ExternalLib.Widget member it
 overrides instead, which another assembly defines, so those calls are not counted here.</code></p>
 <p>In a library the F# compiler wrote, an F# class's abstract member, with a default or without
 one, is the member that introduces its slot: its own answers carry no <code>Override:</code> line,
@@ -1796,9 +1869,9 @@ whether other extension methods named Glue apply to ExternalLib.Arrays.Beam[] th
 ExternalLib.Arrays.Beam derives from; ...</code>, and the error for a name that finds nothing with
 the clause <code>what ExternalLib.Arrays.Beam derives from was not read, since ...</code>.</p>
 <p><strong>Types from other assemblies.</strong> For a type the assembly does not define, every
-type kind and <code>used_by</code>, <code>read_by</code> and <code>assigned_by</code> on a member
-are answered from the inspected assembly's references; see <a href="#conv-other-assemblies">other
-assemblies</a>. <code>used_by</code>, <code>read_by</code> and <code>assigned_by</code> by the
+type kind and <code>used_by</code>, <code>call_sites</code>, <code>read_by</code> and
+<code>assigned_by</code> on a member are answered from the inspected assembly's references; see
+<a href="#conv-other-assemblies">other assemblies</a>. These four member kinds, asked by the
 name of a member that one of the type's base types declares, a base class, a base interface or
 <code>System.Object</code>, answer for the type that declares the member, as the code names it,
 and for an override for the member whose slot it fills. Asked of
@@ -1827,7 +1900,7 @@ the assembly's references to the method names a library ILens did not find, the 
 does where the library found does not declare the method. The answer then ends with the
 <code>Not checked: whether ref on a method of ...</code> line shown under <em>What a member
 uses</em>, which names only the libraries whose references were not read from a declaration.
-<code>call_sites</code>, <code>uses</code>, <code>implements</code>, <code>overridden_by</code>
+<code>uses</code>, <code>implements</code>, <code>overridden_by</code>
 and <code>implemented_by</code> on such a member are refused with the reason, unless the name
 finds an extension method this assembly declares, which every kind answers. An empty answer says
 why it is empty:</p>
@@ -1836,7 +1909,9 @@ why it is empty:</p>
 declare, <code>This assembly neither defines nor references a type of that name.</code>,
 followed by the types the caller may have meant where
 types of that name lie in another namespace or class:
-<code>Types named Basket: CallShapes.Namesakes.Basket.</code></li>
+<code>Types named Basket: CallShapes.Namesakes.Basket.</code> An attribute such as
+<code>Serializable</code>, which is only ever stored outside the attribute rows, gets no such
+line</li>
 <li>about a type the assembly forwards to another assembly, asked of the <code>System.dll</code>
 of .NET 10: <code>This assembly forwards it to System.Net.Requests, Version=0.0.0.0.</code>, and
 about a member of it,
@@ -1896,7 +1971,10 @@ with the parameter's default.</code>; a <code>parameter_name</code> no overload 
 <code>No overload of 'Ring' on CallShapes.Repeats.Bell has a parameter named 'count'. Its
 parameters: times.</code>; <code>non_default_only</code> for a parameter without a default:
 <code>'...' has no default value in ..., so non_default_only has nothing to compare its arguments
-with.</code></li>
+with.</code>; <code>parameter_name</code> on a method of a type whose library ILens could not read:
+<code>The names and defaults of the parameters of ExternalLib.Widget.Paint are in the library that
+defines ExternalLib.Widget, and ILens could not load ExternalLib, Version=1.0.0.0; omit
+parameter_name and non_default_only to list every call with every argument.</code></li>
 <li><code>parameter_count</code>, <code>parameter_types</code> or <code>return_type</code>
 without <code>member_name</code>: <code>parameter_count, parameter_types and return_type select a
 method overload, so they need member_name.</code></li>
@@ -1905,9 +1983,7 @@ reads the member's body, which is in the assembly that defines ExternalLib.Widge
 one. Analyze that assembly instead.</code>, and <code>implements</code>, <code>Analysis kind
 'implements' needs the class that declares the member, which is in the assembly that defines
 ExternalLib.Widget, not in this one. Analyze that assembly instead.</code>;
-<code>call_sites</code>, <code>Analysis kind 'call_sites' is not
-available on a member of ExternalLib.Widget, which this assembly does not define; 'used_by' lists
-what uses it.</code>; <code>overridden_by</code> and <code>implemented_by</code>,
+<code>overridden_by</code> and <code>implemented_by</code>,
 <code>Analysis kind 'overridden_by' is not available on a member of ExternalLib.Widget, which this
 assembly does not define: an override or implementation here leaves no reference to the member it
 overrides or implements.</code>; a type-only kind, <code>Analysis kind 'instantiated_by' is
@@ -1918,7 +1994,11 @@ referenced here only as a property, not as a method; parameter_count, parameter_
 return_type select a method overload, so omit them.</code>, and one for a setter only attributes
 use with <code>'...' on ... is known here only from the attributes that set ... by name, which hold
 no parameter list to select by; omit parameter_count, parameter_types and return_type.</code>;
-and a name that finds several overloads or several kinds of member is an error listing them.</li>
+<code>call_sites</code> on a method that the assembly names through a reference whose signature cannot
+be decoded, <code>The signature of ZeroRank.Grid.Fill cannot be decoded, so its calls cannot be told
+from those of its overloads.</code>;
+and a name that finds several overloads, which <code>call_sites</code> covers together, or several
+kinds of member is an error listing them.</li>
 <li>An array type with a question other than <code>extension_methods</code> or one with
 <code>member_name</code>: <code>byte[] is an array type, which only analyze with kind
 'extension_methods' and decompile, analyze and compare with member_name take, to find the
@@ -2672,17 +2752,32 @@ public override int Invoke(int x)
 	return inLambda(x);
 }</code></pre>
 <p><strong>Members that failed to decompile.</strong> A member whose code the decompiler reads but
-fails to write as C# comes with one line in its body that names the error's type and message; code it
-cannot read at all fails the call, see Errors. <code>search_code</code> and
-<code>compare</code> read the same line. Here a test assembly makes a delegate from a property's
-setter, which C# cannot write:</p>
-<pre><code>// SetterDelegate.Shapes.FromSetter() → Action&lt;int&gt;
-using System;
+fails to write as C# comes with one line in its body that names the error's type and message.
+<code>search_code</code> and <code>compare</code> read the same line. A whole type with a member whose
+declaration cannot be decoded fails the call instead, see Errors. The line stands, for example, in an
+async method of a test assembly that has a native entry point, as mixed-mode C++/CLI libraries such
+as the .NET Framework's <code>System.Data.dll</code> have:</p>
+<pre><code>// SearchText.Shapes.InAsyncMethod() → Task
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 
-public Action&lt;int&gt; FromSetter()
+[AsyncStateMachine(typeof(&lt;InAsyncMethod&gt;d__4))]
+[DebuggerStepThrough]
+public Task InAsyncMethod()
 {
-	// ILSpy could not decompile this member: System.ArgumentNullException: Value cannot be null. (Parameter 'source')
+	// ILSpy could not decompile this member: System.BadImageFormatException: Read out of bounds.
 }</code></pre>
+<p><strong>Attributes with an enum ILens did not read.</strong> An attribute given a value of an enum
+from a library ILens did not find comes with all its arguments, that value as a number. On
+<code>ExternalUser.dll</code>, without the library that defines <code>Finish</code>,
+<code>ExternalUser.Labels.TypeofBesideOtherEnum</code> reads
+<code>[Label(typeof(Subject), (Finish)1)]</code>. With the library in an allow-root, the value has
+its name. The comment <code>/*Could not decode attribute arguments.*/</code> stands in place of the
+arguments only where the attribute's bytes can be read in two ways, which is rare, and on the
+receiver of a C# 14 extension block. An attribute class with type parameters comes with its
+arguments as well, also where its first type argument is a class, a struct, an enum or a constructed
+type, as in <code>[Ordered&lt;Lead, int&gt;(1, typeof(Topic))]</code>.</p>
 <p><strong>F# and C++/CLI members.</strong> The decompiled code writes an F# class's abstract member
 as <code>virtual</code> or <code>abstract</code>, and an F# struct's interface members without
 <code>override</code>, since F# marks none of its members as introducing a slot. An F# class's
@@ -2848,10 +2943,15 @@ from a base class this assembly does not define; ... comes from &lt;file&gt;.</c
 interface. Where the type implements a member of the name explicitly, the message ends by naming
 that implementation, which its full name reaches: <code>...; &lt;type&gt; implements &lt;full
 name&gt;(&lt;parameter types&gt;) explicitly, which the full name reaches.</code></li>
-<li>Code the decompiler cannot read, such as code that names an array type without dimensions,
-which no compiler writes but a tool that guards an assembly against decompiling can, fails with the
-decompiler's own error, passed on with its type and message: <code>Error:
-ArgumentOutOfRangeException: dimensions must be positive (Parameter 'dimensions') ...</code>.</li>
+<li>The member's own declaration names an array without dimensions or with more than 32, which no
+compiler writes but a tool that guards an assembly against decompiling can:
+<code>ZeroRank.Box&lt;&gt;.Put(?) cannot be read: its declaration names an array of a rank the runtime
+refuses.</code> Where only the method's code names such an array, the code comes and ends with a
+<code>Not checked:</code> comment, see <a href="#troubleshooting">Troubleshooting</a>.</li>
+<li>A whole type with a member whose signature cannot be decoded, as in a damaged file, fails with the
+decompiler's own error, passed on with its type and message: <code>Error: BadImageFormatException:
+Unexpected SignatureTypeCode: (0x7f).</code> With <code>member_name</code>, the type's members can
+still be read one by one.</li>
 <li>A reference assembly, whose method bodies are placeholders, is refused before any name is
 looked up, for a whole type and for any member alike: <code>This assembly is a reference assembly,
 which holds a library's declarations without their code, so there is no code to decompile; ask the
@@ -2925,6 +3025,10 @@ SearchText.Settings
   public class Settings : IDisposable
 SearchText.Settings.Retries
   public int Retries = 3;</code></pre>
+<p>An attribute given a value of an enum from a library ILens did not find is searched with all its
+arguments, that value as a number, see <a href="#tool-decompile"><code>decompile</code></a>. So a
+search for a class that a Harmony patch attribute names finds it without Harmony's own library, as
+in <code>[HarmonyPatch(typeof(StringBuilder), "Capacity", (MethodType)1)]</code>.</p>
 <p>The comments the decompiler writes above a declaration stand under that declaration: its
 documentation, where an XML documentation file lies beside the assembly, a member's under the
 member and a type's under the type, and notes of its own, such as <code>// C# has no syntax for
@@ -2987,12 +3091,12 @@ limit the startup option <code>--max-search-seconds</code> sets, see
 <a href="#integrate">Integrating with Claude Code</a>. An unfinished call answers with how far it
 came and with no match, and repeating the call goes on from there. On
 <code>ICSharpCode.Decompiler.dll</code>, with the server started with
-<code>--max-search-seconds 5</code>, the first four calls of one search over the whole assembly
+<code>--max-search-seconds 2</code>, the first four calls of one search over the whole assembly
 answered:</p>
-<pre><code>Not finished: 296 of 888 types decompiled. Repeat the call to continue; what is done is kept.
-Not finished: 527 of 888 types decompiled. Repeat the call to continue; what is done is kept.
-Not finished: 664 of 888 types decompiled. Repeat the call to continue; what is done is kept.
-Not finished: 871 of 888 types decompiled. Repeat the call to continue; what is done is kept.</code></pre>
+<pre><code>Not finished: 341 of 891 types decompiled. Repeat the call to continue; what is done is kept.
+Not finished: 554 of 891 types decompiled. Repeat the call to continue; what is done is kept.
+Not finished: 659 of 891 types decompiled. Repeat the call to continue; what is done is kept.
+Not finished: 861 of 891 types decompiled. Repeat the call to continue; what is done is kept.</code></pre>
 <p>The fifth call answered with the matches after 1 second, and the same search then took about
 a tenth of a second. The numbers count the top-level types of the scope. Every call finishes at
 least one type, so each repeat gets further. A second search of the same assembly while one
@@ -3515,6 +3619,9 @@ from ...</code>, with each build that forwards it named, <code>A forwards it to 
 <li>A name that fits neither build's types exactly as written and finds a different type in each:
 <code>Type name 'BaseShift.Arity.Crate' matches BaseShift.Arity.Crate&lt;&gt; in A and
 BaseShift.Arity.Crate&lt;,&gt; in B. Name one as listed.</code></li>
+<li>A name that matches several types in either build: <code>Type name 'Command' matches 1 type in A
+and 2 in B. A defines BaseShift.Arity.Command. B defines BaseShift.Arity.Command&lt;,&gt;,
+BaseShift.Arity.Command&lt;&gt;. Name one as listed.</code></li>
 <li>An array type without <code>member_name</code>: <code>byte[] is an array type, which only
 analyze with kind 'extension_methods' and decompile, analyze and compare with member_name take,
 ...</code></li>
@@ -3734,8 +3841,11 @@ referenced or forwarded, they are listed in a group for each kind, as in
 <pre><code>Error: ArgumentException: Type name 'ExternalLib.Namesakes.Crate' matches 2 types: this assembly defines ExternalLib.Namesakes.Crate&lt;,&gt;; it references ExternalLib.Namesakes.Crate&lt;&gt; from ExternalLib, Version=1.0.0.0. Name one as listed.</code></pre>
 <p>Types of one kind read <code>matches 17 types this assembly forwards: System.Func&lt;&gt;,
 ...</code> (the .NET runtime's <code>System.Runtime.dll</code>) or <code>matches N types this
-assembly references but does not define: ...</code>. Pass one of the listed names, which carry
-their arity.</p>
+assembly references but does not define: ...</code>. <code>compare</code> writes the error for each
+build, <code>matches 1 type in A and 2 in B. A defines ... B defines ...</code>, or once,
+<code>matches N types in each build: ...</code>, where both builds match the same types, in groups,
+<code>each build defines ...; it references ...</code>, where a build references or forwards one. Pass
+one of the listed names, which carry their arity.</p>
 
 <h4><code>... is an array type, which only analyze with kind 'extension_methods' and decompile, analyze and compare with member_name take, to find the extension methods code can call on it.</code></h4>
 <p>An array type has no members of its own in an assembly. Ask about its element type, or ask
@@ -3753,6 +3863,19 @@ class, and with <code>include_inherited</code> on a class derived from it;
 <code>decompile</code>, <code>analyze</code> and <code>compare</code> give it with
 <code>member_name</code> on either. <code>find_methods</code> with <code>type_name</code> still
 lists the methods such a class declares.</p>
+
+<h4><code>... cannot be read: its declaration names an array of a rank the runtime refuses.</code></h4>
+<p>The question is about a method, property, field or event whose own declaration names an array
+without dimensions, or with more than 32, as an obfuscator or a damaged file writes it. The runtime
+refuses such an array:</p>
+<pre><code>Error: ArgumentException: ZeroRank.Box&lt;&gt;.Put(?) cannot be read: its declaration names an array of a rank the runtime refuses.</code></pre>
+<p>Lists, such as those of <code>list_members</code> and <code>find_methods</code>, still hold the
+member and write that array as <code>?</code>, which no type pattern of <code>parameter_types</code>
+or <code>return_type</code> fits. The decompiler writes such an array with a rank the runtime takes,
+without a comment where the code only creates it, so <code>decompile</code> and
+<code>search_code</code> end with a line that names the methods concerned: <code>Not checked:
+ZeroRank.User.Make() names an array of a rank the runtime refuses, written with the nearest rank it
+takes</code>.</p>
 
 <h4><code>Namespace not found: ...</code></h4>
 <p>No type of the assembly lies in that namespace or below it. Namespaces are matched exactly and
@@ -3833,11 +3956,13 @@ candidates share their parameter types and cannot be narrowed further</code>. As
 <p>A <code>parameter_count</code>, <code>parameter_types</code> or <code>return_type</code> hint
 was given and nothing satisfies it. The message lists every method of that name found across the
 inheritance chain, so the right hint is usually visible in the error itself, and a confirmed "no
-such overload" is often the answer that was being sought.</p>
+such overload" is often the answer that was being sought. <code>analyze</code> through a type another
+assembly defines lists only the methods of the name that the inspected assembly references on it.</p>
 
 <h4><code>No overload of '...' through ... matches ... Available: ...</code></h4>
-<p>Asked through a type another assembly defines, the overload hint fits none of the type's methods
-of the name, nor any extension method the inspected assembly declares for the type. The message
+<p>Asked of <code>decompile</code> through a type another assembly defines, the overload hint fits
+none of the type's methods of the name, nor any extension method the inspected assembly declares for
+the type. The message
 names them all, so pick one or pass the hint that fits it. It comes only where ILens read the
 type's library; without the library, the error names where the type comes from, since the methods
 the inspected assembly uses may not be all of the type's. Asked of the test assembly
@@ -3932,8 +4057,8 @@ Control entry in <a href="#appendix-install-troubleshooting">Appendix C</a>.</p>
 
 <h2 id="appendix-alt-install">Appendix A: Alternative installers</h2>
 
-<p>For machines where winget is unavailable or locked down by policy, or when you would rather
-inspect the binary before granting it execution.</p>
+<p>For machines where winget is unavailable or locked down by policy, for when you would rather
+inspect the binary before granting it execution, and for .NET developers on Linux and macOS.</p>
 
 <h3>PowerShell one-liner</h3>
 
@@ -3948,6 +4073,38 @@ PATH. No admin elevation is needed.</p>
 <a href="https://github.com/tadis174/ILens/releases/latest">Releases page</a> and extract it
 anywhere. Then either add the directory to PATH yourself, or give the binary's full path in
 <code>.mcp.json</code>'s <code>command</code> field.</p>
+
+<h3 id="build-from-source">Linux and macOS: build from the source</h3>
+
+<p>There is no finished download for Linux or macOS, but .NET developers can build ILens there:</p>
+
+<ol>
+<li>Install the .NET 10 SDK.</li>
+<li>Download the source code of the latest release from the
+<a href="https://github.com/tadis174/ILens/releases/latest">Releases page</a> and unpack it.</li>
+<li>Run this in the unpacked folder:
+<pre><code>dotnet build Core/Core.csproj -c Release</code></pre></li>
+<li>Give the full path of the built program in <code>.mcp.json</code>'s <code>command</code> field.
+Under the unpacked folder, it is <code>Build/bin/Core/Release/net10.0/&lt;system&gt;/ILens</code>,
+where <code>&lt;system&gt;</code> is <code>osx-arm64</code> on a Mac with an Apple chip,
+<code>osx-x64</code> on a Mac with an Intel chip, and <code>linux-x64</code> or
+<code>linux-arm64</code> on Linux.</li>
+</ol>
+
+<p>Keep the whole folder, since the program needs the files beside it. On Linux and macOS, ILens
+tells upper and lower case apart when it compares a path with the allow-roots, so write both alike.</p>
+
+<p>ILens is used daily and tested by hand on Windows alone. On Linux and macOS only its automated
+tests run, on GitHub's machines after each release, for <code>linux-x64</code> and
+<code>osx-arm64</code>. Expect faults that Windows does not show, and please report them as
+<a href="https://github.com/tadis174/ILens/issues">issues</a>. Name the release you built from in the
+report: <code>ILens --version</code> of such a build prints the number after that release's, since
+the source already names the next release.</p>
+
+<p>One limit is known: <code>analyze</code> refuses the kinds <code>instantiated_by</code>,
+<code>exposed_by</code> and <code>applied_to</code> for an assembly whose <code>.deps.json</code>
+names NuGet packages where the path of the NuGet package folder holds a capital letter, as every
+home folder under <code>/Users</code> on a Mac does.</p>
 
 <h2 id="appendix-update">Appendix B: Updating and uninstalling</h2>
 
@@ -3967,6 +4124,10 @@ it was before.</code> Uninstall with
 <p><strong>Manual ZIP.</strong> No automatic update mechanism — re-download
 <code>ILens-windows-x64.zip</code> and re-extract on each new release. To uninstall, delete the
 extracted folder and remove the PATH entry if you added one.</p>
+
+<p><strong>Build from the source.</strong> To update, build the new release's source as under
+<a href="#build-from-source">Appendix A</a> and point <code>command</code> in
+<code>.mcp.json</code> at the new program. To uninstall, delete the unpacked folder.</p>
 
 <h2 id="appendix-install-troubleshooting">Appendix C: Installation troubleshooting</h2>
 
@@ -4059,7 +4220,7 @@ instructions.</p>
 
 <h2 id="colophon">Version, source, license</h2>
 
-<p>This guide documents <strong>ILens 16</strong>. Source and issue tracker:
+<p>This guide documents <strong>ILens 17</strong>. Source and issue tracker:
 <a href="https://github.com/tadis174/ILens">github.com/tadis174/ILens</a>.</p>
 
 <p>ILens is released under the MIT License; the full text ships as <code>LICENSE</code> beside

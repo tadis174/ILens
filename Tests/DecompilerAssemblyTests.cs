@@ -625,7 +625,7 @@ public sealed class DecompilerAssemblyTests : IClassFixture<ILensServerFixture>
     [Fact]
     public async Task GetOrLoad_RejectsAssemblyLargerThanTotalMemoryBudget()
     {
-        // The shared fixture's server uses the default 200 MB budget, which fits
+        // The shared fixture's server uses the default 512 MB budget, which fits
         // the multi-MB test target comfortably. Spawn a transient second server
         // with --max-total-size 1 (1 MB) so the same assembly now exceeds the
         // whole budget on its own, and the server rejects it rather than loading it.

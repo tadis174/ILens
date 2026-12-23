@@ -287,7 +287,7 @@ public static class CompilerGeneratedFilter
     /// property, so the mark tells the two apart; the C# name no source can declare, and the
     /// decompiler takes it without the mark. The types are compared by their reflection names,
     /// as for an event's field, which leave out nullability as the decompiler's comparison does.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: <c>PatternStatementTransform.TryGetBackingField</c> takes the fields named as C# and VB name them, and its <c>ReplaceBackingFieldUsage</c> writes a use of one outside the accessors as the property only where the field can go, which a VB class whose code names <c>_X</c> outside a constructor's store keeps. The cases: GeneratedFieldTests.
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: <c>PatternStatementTransform.TryGetBackingField</c> takes the fields named as C# and VB name them, and its <c>ReplaceBackingFieldUsage</c> writes a use of one outside the accessors as the property only where the field can go, which a VB class whose code names <c>_X</c> outside a constructor's store keeps. The cases: GeneratedFieldTests.
     /// <para>
     /// F# reads and writes its fields wherever its source names the property: a class's
     /// constructor and its members set and read a <c>member val</c>'s field, a function reads a
@@ -299,7 +299,7 @@ public static class CompilerGeneratedFilter
     /// is found by its property's getter (<see cref="FSharpFieldOf"/>), since F# names FSharp.Core's
     /// list's properties <c>HeadOrDefault</c> and <c>TailOrNull</c>, while its source writes
     /// <c>Head</c> and <c>Tail</c> beside them, which throw on an empty list.
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the decompiler takes F#'s <c>X@</c> for no backing field and writes it by its name, as <c>return sample.Value@;</c> in FSharpCode's <c>Samples.valueOf</c>, while it takes a union case's <c>_x</c> for one, as VB's, and writes <c>FSharpCode.Level.Between.high</c> as <c>get;</c>. The cases: FSharpCodeTests.
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the decompiler takes F#'s <c>X@</c> for no backing field and writes it by its name, as <c>return sample.Value@;</c> in FSharpCode's <c>Samples.valueOf</c>, while it takes a union case's <c>_x</c> for one, as VB's, and writes <c>FSharpCode.Level.Between.high</c> as <c>get;</c>. The cases: FSharpCodeTests.
     /// </para>
     /// </remarks>
     public static bool IsBackingFieldOf(IField field, IProperty property)
@@ -705,7 +705,7 @@ public static class CompilerGeneratedFilter
     /// <c>MoveNext</c> holds written code by this test, as a lambda's <c>Invoke</c> and a
     /// sequence's <c>GenerateNext</c> and <c>Close</c> do.
     /// <para>
-    /// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the decompiler writes a
+    /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the decompiler writes a
     /// lambda's <c>Invoke</c>, a sequence's <c>GenerateNext</c> and a lifted function as members of
     /// their own and folds none of them into the function. The case:
     /// SearchCode_FindsALineOfALambda_UnderTheMethodOfItsClass in FSharpCodeTests.

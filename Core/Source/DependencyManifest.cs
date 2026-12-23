@@ -19,17 +19,18 @@ namespace ILens;
 /// reading the manifest, and is given the folders kept here instead.
 /// </para>
 /// <para>
-/// Library behavior, read in ICSharpCode.Decompiler 11.2.0.10050: the constructor of
+/// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298: the constructor of
 /// DotNetCorePathFinder that takes the assembly's file name reads <c>&lt;name&gt;.deps.json</c>
 /// beside it (LoadPackageInfos) for a target that UniversalAssemblyResolver.FindAssemblyFileCore
 /// reads as .NET Core or .NET Standard with a version. For each lookup path, each library the
 /// manifest lists and each file the library's entry under the assembly's target lists as runtime,
 /// it takes Path.Combine(lookup path, package name, version, folder of the file), lowercased, and
-/// adds it, where it exists, to the folders TryResolveDotNetCore searches after its search
-/// directories, wherever it lies. The cases: ReferenceBoundsTests.
+/// adds it, where its full path lies within that lookup path and it then exists, to the folders
+/// TryResolveDotNetCore searches after its search directories, so a folder that leads out of the
+/// lookup path is not asked for. The cases: ReferenceBoundsTests.
 /// </para>
 /// <para>
-/// Library behavior, read in ICSharpCode.ILSpyX 11.2.0.10050: LoadedAssembly.GetTargetFrameworkIdAsync
+/// Library behavior, read in ICSharpCode.ILSpyX 11.3.0.10298: LoadedAssembly.GetTargetFrameworkIdAsync
 /// answers what DetectTargetFrameworkId detects where no override is set, and ILens sets none, so
 /// ILSpyX's own search reads the manifest for the same targets as the decompiler's. The case:
 /// ReferenceBoundsTests, with an assembly built for the .NET Framework.

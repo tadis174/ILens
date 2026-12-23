@@ -72,6 +72,11 @@ public static class TypeMatcher
         var referenced = type;
         while (referenced is ModifiedType modified)
             referenced = modified.ElementType;
+        // An array whose rank the type system clamped is a type the row does not name, so no
+        // pattern fits a type that holds one anywhere, as no hint fits a signature that cannot be
+        // read; ILens writes it '?'.
+        if (Decoding.HoldsClamped(type))
+            return false;
         if (PassingKeyword.Match(pattern) is { Success: true } keyword)
         {
             if (referenced is not ByReferenceType)
