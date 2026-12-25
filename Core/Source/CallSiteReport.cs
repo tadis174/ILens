@@ -48,18 +48,19 @@ public static class CallSiteReport
     /// for methods of a type another assembly defines, <paramref name="targets"/>, each with the
     /// rows of this assembly that name it, and with the number of its uses as an attribute,
     /// which <paramref name="usesAsAttribute"/> gives. <paramref name="named"/> names a target where the answer names one alone,
-    /// as the rows write it.
+    /// as the rows write it. <paramref name="asked"/> is the type the question names, or null where
+    /// it was not read, and <paramref name="notChecked"/> the line that says what that leaves open.
     /// </summary>
     public static string Format(AssemblyHost host, IReadOnlyList<CallSiteFinder.ExternalTarget> targets,
         string typeDisplay, Func<IMethod, string> named, string parameterName, bool nonDefaultOnly,
-        int limit, Func<IMethod, int> usesAsAttribute) =>
+        int limit, Func<IMethod, int> usesAsAttribute, ITypeDefinition asked, string notChecked) =>
         Format(host, targets.Select(target => target.Method).ToList(), typeDisplay, _ => [], parameterName,
-            nonDefaultOnly, limit, targets, usesAsAttribute, named);
+            nonDefaultOnly, limit, targets, usesAsAttribute, named, asked, notChecked);
 
     private static string Format(AssemblyHost host, IReadOnlyList<IMethod> targets, string typeDisplay,
         Func<IMethod, IEnumerable<IMethod>> namesakes, string parameterName, bool nonDefaultOnly, int limit,
         IReadOnlyList<CallSiteFinder.ExternalTarget> external, Func<IMethod, int> usesAsAttribute,
-        Func<IMethod, string> named = null)
+        Func<IMethod, string> named = null, ITypeDefinition asked = null, string notChecked = null)
     {
         RequireParameterName(parameterName, nonDefaultOnly);
         var byParameter = !string.IsNullOrEmpty(parameterName);
@@ -79,10 +80,10 @@ public static class CallSiteReport
                 (method, full) => ReferenceFormatter.FormatMethodReference(method, full))
             : $"{typeDisplay}.{methodName} ({targets.Count} overloads)";
         var result = external is null ? CallSiteFinder.Find(host, targets) : CallSiteFinder.Find(host, external);
-        // The routes are those through this assembly's own declarations.
-        var routes = external is not null ? "" : string.Concat(targets
-            .SelectMany(target => UsageRoutes.For(host, target, listsCalls: true))
-            .Distinct()
+        var routes = string.Concat((external is not null
+                ? [.. UsageRoutes.ForExternal(host, [.. targets.Select(target => target.MemberDefinition)],
+                    AnalysisKind.CallSites, asked), .. notChecked is null ? [] : new[] { notChecked }]
+                : targets.SelectMany(target => UsageRoutes.For(host, target, listsCalls: true)).Distinct())
             .Select(route => "\n" + route));
         // Applying an attribute passes its constructor arguments without any call, and sets a
         // property it names through the setter without one, so no count of calls shows either,

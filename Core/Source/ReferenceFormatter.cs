@@ -399,16 +399,29 @@ public static class ReferenceFormatter
     /// GetEnumerator call the generic one, and a member that implements under a name of its
     /// own, as in VB, is called by that name like any other.
     /// </remarks>
-    public static string FormatImplementationRoute(IEnumerable<IMember> implemented)
+    public static string FormatImplementationRoute(IEnumerable<IMember> implemented) =>
+        FormatRoute("Implementation", implemented);
+
+    /// <summary>
+    /// The line of <see cref="FormatImplementationRoute"/> for <paramref name="inherited"/>, members
+    /// a type inherits from a base type, which code names by that type; <c>null</c> for none.
+    /// </summary>
+    public static string FormatInheritedRoute(IEnumerable<IMember> inherited) => FormatRoute("Inherited", inherited);
+
+    /// <summary>
+    /// The line under <paramref name="heading"/> that names <paramref name="callable"/>, the
+    /// members code can call in place of the one asked about, or <c>null</c> when there are none.
+    /// </summary>
+    private static string FormatRoute(string heading, IEnumerable<IMember> callable)
     {
-        var members = implemented.ToList();
+        var members = callable.ToList();
         var name = NamesFor(members);
         var names = members.Select(name).Distinct().Order(StringComparer.Ordinal).ToList();
         return names.Count switch
         {
             0 => null,
-            1 => $"Implementation: code can call {names[0]} instead; ask about that member for its uses.",
-            _ => $"Implementation: code can call {string.Join(", ", names)} instead; ask about those members for their uses.",
+            1 => $"{heading}: code can call {names[0]} instead; ask about that member for its uses.",
+            _ => $"{heading}: code can call {string.Join(", ", names)} instead; ask about those members for their uses.",
         };
     }
 
@@ -457,6 +470,24 @@ public static class ReferenceFormatter
         var on = declared.Count > 0 ? " on " + string.Join(" and ", declared) : "";
         return $"Override: code can call {FormatSymbol(slot)} instead, so only references to this override are listed; " +
             $"'{AnalysisKind.CallSites.ToSchemaName()}'{on} lists {receivers}.";
+    }
+
+    /// <summary>
+    /// The lines <see cref="FormatOverrideRoute"/> writes, for <paramref name="members"/> of a type
+    /// another assembly defines: one naming the declarations they override that
+    /// <paramref name="named"/> says this assembly names, where it names any, and one saying so
+    /// where a declaration one of them overrides was not read. Every declaration on the way up
+    /// counts, not the one that introduced the slot alone, since a compiler can name an override
+    /// between the two (<see cref="SymbolResolver.SlotDeclarationOf"/>).
+    /// </summary>
+    public static IEnumerable<string> FormatExternalOverrideRoutes(IEnumerable<IMember> members, Func<IMember, bool> named)
+    {
+        var overrides = members.Where(Overriding.Of).ToList();
+        if (FormatRoute("Override", overrides.SelectMany(Overriding.OverriddenMembers)
+                .Select(member => member.MemberDefinition).Distinct().Where(named)) is { } route)
+            yield return route;
+        if (overrides.Any(member => Overriding.Of(SymbolResolver.SlotDeclarationOf(member))))
+            yield return "Override: code can call the member it overrides instead, on a base type ILens did not read.";
     }
 
     /// <summary>

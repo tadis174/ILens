@@ -39,4 +39,60 @@ public static class UsageRoutes
                 UnreadLibrary.Reason(unread.Select(unreadBase => (unreadBase.TypeName, unreadBase.Libraries))));
         return lines;
     }
+
+    /// <summary>
+    /// The lines for <paramref name="members"/>, the members of a type another assembly defines
+    /// that a question of <paramref name="kind"/> is about, as the decompiler's type system holds
+    /// them. A line names only what the inspected assembly names
+    /// (<see cref="AssemblyHost.NamesMethod"/>), since its code reaches a member no other way, and
+    /// asking about any other member would find nothing: a property or an event by the accessors
+    /// the kind asks about. <paramref name="asked"/> is the type the question names, null where it
+    /// was not read, whose assembly's classes can bind an interface to a member it inherits. With
+    /// <paramref name="namesInherited"/>, a member a base type of it declares has a line of its
+    /// own, since code names it there.
+    /// </summary>
+    /// <remarks>
+    /// What could not be read is left out for a member of <c>System.Object</c>: every class derives
+    /// from it, so one unread interface anywhere would put the line on each answer about ToString.
+    /// </remarks>
+    public static IReadOnlyList<string> ForExternal(AssemblyHost host, IReadOnlyList<IMember> members, AnalysisKind kind,
+        ITypeDefinition asked, bool namesInherited = false)
+    {
+        var lines = new List<string>();
+        if (namesInherited && ReferenceFormatter.FormatInheritedRoute(members.Where(member =>
+                member.DeclaringTypeDefinition?.Equals(asked) == false && IsNamed(member))) is { } inherited)
+            lines.Add(inherited);
+        var implemented = new List<IMember>();
+        var unread = new Dictionary<string, UnreadBase>(StringComparer.Ordinal);
+        foreach (var member in members)
+        {
+            var (found, notRead) = host.FindInterfaceMembersImplementedElsewhere(member, asked);
+            implemented.AddRange(found.Select(entry => entry.Member));
+            if (member.DeclaringTypeDefinition?.KnownTypeCode == KnownTypeCode.Object)
+                continue;
+            foreach (var type in notRead)
+                unread.TryAdd(type.TypeName, type);
+        }
+        var named = implemented.Where(IsNamed).ToList();
+        if (ReferenceFormatter.FormatImplementationRoute(named) is { } implementation)
+            lines.Add(implementation);
+        lines.AddRange(ReferenceFormatter.FormatExternalOverrideRoutes(members, IsNamed));
+        if (unread.Count > 0)
+            lines.Add(
+                $"Not checked: whether it implements {(named.Count == 0 ? "an interface member" : "more interface members")}; " +
+                UnreadLibrary.Reason(unread.Values.Select(type => (type.TypeName, type.Libraries))));
+        return lines;
+
+        bool IsNamed(IMember member) => AccessorsOf(member).Any(accessor => accessor is not null && host.NamesMethod(accessor));
+
+        IReadOnlyList<IMethod> AccessorsOf(IMember member) => member switch
+        {
+            IMethod method => [method],
+            IProperty property when kind == AnalysisKind.ReadBy => [property.Getter],
+            IProperty property when kind == AnalysisKind.AssignedBy => [property.Setter],
+            IProperty property => [property.Getter, property.Setter],
+            IEvent @event => [@event.AddAccessor, @event.RemoveAccessor],
+            _ => [],
+        };
+    }
 }

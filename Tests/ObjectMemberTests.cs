@@ -16,10 +16,12 @@ namespace Tests;
 /// through another library's type that fits no method or constructor of the name, or whose library
 /// was not read, an argument of a tool that takes none, and a file that is no .NET assembly. The
 /// fixtures are the namespace CallShapes.ObjectNames in Tests/Fixtures/CallShapes/ObjectNames.cs,
-/// CallShapes' Settings, ExternalLib's Kettle with ExternalUser's KettleExtensions, read by the
-/// server that holds ExternalLib and by the one that does not, ExternalLib's Bevel and Sleeve with
-/// ExternalUser's GripReader, read by the server that holds ExternalLib, the program database and
-/// dependency file of the test output, and a native library of the runtime the tests run on.
+/// CallShapes' Settings, ExternalLib's Kettle and Thermos with ExternalUser's KettleExtensions and
+/// KettleGauges, read by the server that holds ExternalLib and by the one that does not,
+/// ExternalLib's ITallStand as AccessLibraryAssembly writes it with ExternalUser's AccessExtensions,
+/// ExternalLib's Bevel and Sleeve with ExternalUser's GripReader, read by the server that holds
+/// ExternalLib, the program database and dependency file of the test output, and a native library
+/// of the runtime the tests run on.
 /// </summary>
 public sealed class ObjectMemberTests : IClassFixture<ILensServerFixture>, IClassFixture<ReferencesServerFixture>
 {
@@ -157,6 +159,309 @@ public sealed class ObjectMemberTests : IClassFixture<ILensServerFixture>, IClas
             "(string). Available: ExternalLib.Extended.Kettle.Pour(int), ExternalUser.Extended.KettleExtensions.Pour(Kettle, string).",
             text);
     }
+
+    // A caller who leaves the receiver out of the hint, as the call kettle.Pour("tea") does, learns
+    // of the extension method beside the Pour(int) that ExternalUser references on Kettle. Without
+    // Kettle's library read, Kettle may have a Pour(string) that nothing here uses.
+    [Theory]
+    [InlineData("used_by", "users of")]
+    [InlineData("call_sites", "calls to")]
+    public async Task Analyze_AHintThroughAnotherLibrarysTypeThatFitsNoMethod_NamesTheExtensionMethods(
+        string kind, string subject)
+    {
+        var (isError, text) = await AskExtended(libraryRead: true, kind, "Pour", "string");
+        Assert.True(isError);
+        Assert.Equal(
+            "Error: ArgumentException: No overload of 'Pour' on ExternalLib.Extended.Kettle matches parameter types " +
+            "(string). Available: ExternalLib.Extended.Kettle.Pour(int), ExternalUser.Extended.KettleExtensions.Pour(Kettle, string).",
+            text);
+
+        (isError, text) = await AskExtended(libraryRead: false, kind, "Pour", "string");
+        Assert.False(isError);
+        Assert.Equal(
+            $"No {subject} ExternalLib.Extended.Kettle.Pour with parameter types (string)\n" +
+            "This assembly references no such overload. It references: ExternalLib.Extended.Kettle.Pour(int).\n" +
+            "No extension method of the name matches parameter types (string) either. " +
+            "Available: ExternalUser.Extended.KettleExtensions.Pour(Kettle, string).\n" +
+            "Not checked: whether ExternalLib.Extended.Kettle or its base types have such an overload, and whether code uses it through a base type; " +
+            "ILens could not load ExternalLib, Version=1.0.0.0",
+            text);
+    }
+
+    // Kettle has no Boil. With its library read that is known, so a hint that does not fit the
+    // extension method Boil(Kettle) is an error; without it, Kettle may have a Boil(int) that
+    // ExternalUser does not use, so the empty answer stands and names the extension method.
+    [Theory]
+    [InlineData("used_by", "users of")]
+    [InlineData("call_sites", "calls to")]
+    public async Task Analyze_AHintForAnExtensionMethodAloneOfTheNameThatDoesNotFitIt_NamesIt(string kind, string subject)
+    {
+        var (isError, text) = await AskExtended(libraryRead: true, kind, "Boil", "int");
+        Assert.True(isError);
+        Assert.Equal(
+            "Error: ArgumentException: No overload of 'Boil' through ExternalLib.Extended.Kettle matches parameter types " +
+            "(int). Available: ExternalUser.Extended.KettleExtensions.Boil(Kettle).",
+            text);
+
+        (isError, text) = await AskExtended(libraryRead: false, kind, "Boil", "int");
+        Assert.False(isError);
+        Assert.Equal(
+            $"No {subject} ExternalLib.Extended.Kettle.Boil\n" +
+            "This assembly references no member Boil of ExternalLib.Extended.Kettle. It references: Pour, Reset, Volume.\n" +
+            "No extension method of the name matches parameter types (int) either. " +
+            "Available: ExternalUser.Extended.KettleExtensions.Boil(Kettle).\n" +
+            "Not checked: whether code reaches Boil through a base type or an interface; " +
+            "ILens could not load ExternalLib, Version=1.0.0.0",
+            text);
+    }
+
+    // The hint fits Chill(int) of Thermos, which ExternalUser does not call, so the empty answer is
+    // the whole answer although the extension method Chill(Thermos, string) does not fit.
+    [Theory]
+    [InlineData("used_by", "users of")]
+    [InlineData("call_sites", "calls to")]
+    public async Task Analyze_AHintThatFitsAMethodOfAnotherLibrarysTypeNothingUses_LeavesTheExtensionMethodsOut(
+        string kind, string subject)
+    {
+        var (isError, text) = await AskExtended(libraryRead: true, kind, "Chill", "int", "Thermos");
+        Assert.False(isError);
+        Assert.Equal(
+            $"No {subject} ExternalLib.Extended.Thermos.Chill\n" +
+            "This assembly references no member Chill of ExternalLib.Extended.Thermos. It references: Shake.",
+            text);
+    }
+
+    // Volume is a property of Kettle, and the hint names a method, so the answer names the
+    // extension method Volume instead of advising to leave the hint out, which would ask about
+    // the property.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Analyze_AHintForAnExtensionMethodNamedLikeAnotherLibrarysProperty_NamesTheExtensionMethod(bool libraryRead)
+    {
+        var (isError, text) = await AskExtended(libraryRead, "used_by", "Volume", "string");
+        Assert.True(isError);
+        Assert.Equal(
+            "Error: ArgumentException: No overload of 'Volume' on ExternalLib.Extended.Kettle matches parameter types " +
+            "(string). Available: ExternalUser.Extended.KettleGauges.Volume(Kettle, int).",
+            text);
+    }
+
+    // No method can be read or written, so for read_by the hint is what is wrong.
+    [Fact]
+    public async Task Analyze_AHintForAnotherLibrarysProperty_ByAKindNoMethodTakes_IsToBeOmitted()
+    {
+        var (isError, text) = await AskExtended(libraryRead: true, "read_by", "Volume", "string");
+        Assert.True(isError);
+        Assert.StartsWith(
+            "Error: ArgumentException: Member 'Volume' on ExternalLib.Extended.Kettle is referenced here only as a property", text);
+        Assert.DoesNotContain("KettleGauges", text);
+    }
+
+    // The hint fits Shake(int) of Thermos, which ExternalUser does not call beside the
+    // Shake(string) it calls, so nothing uses it, and the extension method Shake(Thermos, bool) is
+    // not what it means. No method fits (char).
+    [Theory]
+    [InlineData("used_by", "users of")]
+    [InlineData("call_sites", "calls to")]
+    public async Task Analyze_AHintThatFitsAnOverloadOfAnotherLibrarysTypeNothingUses_SaysNothingUsesIt(
+        string kind, string subject)
+    {
+        var (isError, text) = await AskExtended(libraryRead: true, kind, "Shake", "int", "Thermos");
+        Assert.False(isError);
+        Assert.Equal(
+            $"No {subject} ExternalLib.Extended.Thermos.Shake with parameter types (int)\n" +
+            "This assembly references no such overload. It references: ExternalLib.Extended.Thermos.Shake(string).",
+            text);
+
+        (isError, text) = await AskExtended(libraryRead: true, kind, "Shake", "char", "Thermos");
+        Assert.True(isError);
+        Assert.EndsWith(
+            "Available: ExternalLib.Extended.Thermos.Shake(string), ExternalUser.Extended.KettleGauges.Shake(Thermos, bool).", text);
+    }
+
+    // ExternalUser calls Seal(int) on PocketFlask and Seal(string) on its base class Flask. A hint
+    // that fits Flask's overload is answered through Flask, as the code names it, and one that fits
+    // the overload Flask declares and nothing calls finds no user through either class.
+    [Theory]
+    [InlineData("used_by", "user of", "users of")]
+    [InlineData("call_sites", "call to", "calls to")]
+    public async Task Analyze_AHintThatFitsAnOverloadOfABaseClassOfAnotherLibrarysType_IsAnsweredThroughIt(
+        string kind, string one, string none)
+    {
+        var (_, text) = await AskExtended(libraryRead: true, kind, "Seal", "string", "PocketFlask");
+        Assert.StartsWith(
+            $"1 {one} ExternalLib.Extended.Flask.Seal(string):\nExternalUser.Extended.Bottler.Close(Flask)", text);
+
+        (_, text) = await AskExtended(libraryRead: true, kind, "Seal", "char", "PocketFlask");
+        Assert.Equal(
+            $"No {none} ExternalLib.Extended.Flask.Seal with parameter types (char)\n" +
+            "This assembly references no such overload. It references: ExternalLib.Extended.Flask.Seal(string).",
+            text);
+
+        var (isError, error) = await AskExtended(libraryRead: true, kind, "Seal", "bool", "PocketFlask");
+        Assert.True(isError);
+        Assert.EndsWith("Available: ExternalLib.Extended.PocketFlask.Seal(int).", error);
+    }
+
+    // The reference to Fill<T>(T) numbers its type parameter, !!0, and Flask's library names it, so
+    // the hint T means the method that is used. Without the library nothing shows what T means,
+    // and an answer that nothing uses it could deny that very method.
+    [Theory]
+    [InlineData("used_by", "user of")]
+    [InlineData("call_sites", "call to")]
+    public async Task Analyze_AHintThatNamesATypeParameterOfAnotherLibrarysMethod_FindsTheMethod(string kind, string one)
+    {
+        var (isError, text) = await AskExtended(libraryRead: true, kind, "Fill", "T", "Flask");
+        Assert.False(isError);
+        Assert.StartsWith(
+            $"1 {one} ExternalLib.Extended.Flask.Fill<>(!!0):\nExternalUser.Extended.Bottler.Pour(Flask)", text);
+
+        (isError, text) = await AskExtended(libraryRead: false, kind, "Fill", "T", "Flask");
+        Assert.True(isError);
+        Assert.StartsWith(
+            "Error: ArgumentException: No overload of 'Fill' on ExternalLib.Extended.Flask matches parameter types (T). ", text);
+    }
+
+    // The brackets leave Fill(string, int) out, which ExternalUser calls, so the header keeps them.
+    // An override is called by the declaration it overrides, which the answer names.
+    [Theory]
+    [InlineData("Fill<>", 2, "ExternalLib.Extended.Flask.Fill<>(!!0).")]
+    [InlineData("ToString", 0,
+        "ExternalLib.Extended.Flask.ToString(string).\n" +
+        "Override: code can call System.Object.ToString() instead; ask about that member for its uses.")]
+    public async Task UsedBy_AnOverloadOfAnotherLibrarysTypeNothingReferences_SaysWhatTheAnswerLeavesOut(
+        string memberName, int parameterCount, string references)
+    {
+        Assert.Equal(
+            $"No users of ExternalLib.Extended.Flask.{memberName} with {parameterCount} parameter(s)\n" +
+            $"This assembly references no such overload. It references: {references}",
+            await CallToolText(_references.Client, "analyze", new()
+            {
+                ["assembly"] = Path.Combine(_fixtures, "ExternalUser.dll"),
+                ["type_name"] = "ExternalLib.Extended.Flask",
+                ["member_name"] = memberName,
+                ["parameter_count"] = parameterCount,
+                ["kind"] = "used_by",
+            }));
+    }
+
+    // Of PocketFlask's constructors ExternalUser calls the one without parameters.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Analyze_AHintThatFitsAConstructorOfAnotherLibrarysTypeNothingUses_SaysNothingUsesIt(bool libraryRead)
+    {
+        var (isError, text) = await AskExtended(libraryRead, "used_by", "PocketFlask", "int", "PocketFlask");
+        Assert.False(isError);
+        Assert.Equal(
+            "No users of ExternalLib.Extended.PocketFlask..ctor with parameter types (int)\n" +
+            "This assembly references no such overload. It references: ExternalLib.Extended.PocketFlask..ctor()." +
+            (libraryRead ? "" : "\nNot checked: whether ExternalLib.Extended.PocketFlask has such an overload; " +
+                "ILens could not load ExternalLib, Version=1.0.0.0"),
+            text);
+    }
+
+    // The version of ExternalLib that AccessLibraryAssembly writes derives ITallStand from an
+    // interface of an assembly ExternalUser does not reference, which may have a method Height the
+    // hint fits, so the answer is no error, and says what was not read. Its Thermos derives from a
+    // class of that assembly, beside whose Shake(string), which ExternalUser calls, may stand a
+    // Shake(int).
+    // decompile, which looks for code, answers with an error that says so.
+    [Theory]
+    [InlineData("used_by", "users of")]
+    [InlineData("call_sites", "calls to")]
+    public async Task Analyze_AHintThroughAnotherLibrarysTypeWhoseBaseTypeItDoesNotRead_SaysSo(
+        string kind, string subject)
+    {
+        const string TallStand = "ExternalLib.Access.ITallStand";
+        string root = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "ILens-hints-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.Copy(Path.Combine(_fixtures, "ExternalUser.dll"), Path.Combine(root, "ExternalUser.dll"));
+        AccessLibraryAssembly.Write(root, grants: false);
+        try
+        {
+            await using var client = await ILensServerFixture.ConnectAsync(new StdioClientTransport(new StdioClientTransportOptions
+            {
+                Name = "ILens-access-library",
+                Command = ILensServerFixture.ResolveILensExecutable(),
+                Arguments = ["--allow-root", root],
+            }));
+            var (isError, text) = await CallTool(client, "analyze", new()
+            {
+                ["assembly"] = Path.Combine(root, "ExternalUser.dll"),
+                ["type_name"] = TallStand,
+                ["member_name"] = "Height",
+                ["parameter_types"] = new[] { "int" },
+                ["kind"] = kind,
+            });
+            Assert.False(isError);
+            Assert.StartsWith($"No {subject} {TallStand}.Height\n", text);
+            Assert.EndsWith(
+                "\nNo extension method of the name matches parameter types (int) either. " +
+                "Available: ExternalUser.Access.AccessExtensions.Height(ITallStand).\n" +
+                $"Not checked: whether {TallStand} or its base types have a member Height, which C# would take first; " +
+                "ILens reads only the libraries this assembly references, not Bases, Version=1.0.0.0",
+                text);
+
+            var question = new Dictionary<string, object?>
+            {
+                ["assembly"] = Path.Combine(root, "ExternalUser.dll"),
+                ["type_name"] = "ExternalLib.Extended.Thermos",
+                ["member_name"] = "Shake",
+                ["parameter_types"] = new[] { "int" },
+            };
+            (isError, text) = await CallTool(client, "analyze", new(question) { ["kind"] = kind });
+            Assert.False(isError);
+            Assert.Equal(
+                $"No {subject} ExternalLib.Extended.Thermos.Shake with parameter types (int)\n" +
+                "This assembly references no such overload. It references: ExternalLib.Extended.Thermos.Shake(string).\n" +
+                "No extension method of the name matches parameter types (int) either. " +
+                "Available: ExternalUser.Extended.KettleGauges.Shake(Thermos, bool).\n" +
+                "Not checked: whether Bases.Bottle or its base types have such an overload, and whether code uses it through a base type; " +
+                "ILens reads only the libraries this assembly references, not Bases, Version=1.0.0.0",
+                text);
+
+            (isError, text) = await CallTool(client, "analyze", new()
+            {
+                ["assembly"] = Path.Combine(root, "ExternalUser.dll"),
+                ["type_name"] = "ExternalLib.Extended.Thermos",
+                ["member_name"] = "Clean",
+                ["kind"] = kind,
+            });
+            Assert.False(isError);
+            Assert.Equal(
+                $"No {subject} ExternalLib.Extended.Thermos.Clean\n" +
+                "This assembly references no member Clean of ExternalLib.Extended.Thermos. It references: Shake.\n" +
+                "Not checked: whether Bases.Bottle or its base types declare Clean, which code would name there; " +
+                "ILens reads only the libraries this assembly references, not Bases, Version=1.0.0.0",
+                text);
+
+            (isError, text) = await CallTool(client, "decompile", question);
+            Assert.True(isError);
+            Assert.Equal(
+                "Error: ArgumentException: No overload of 'Shake' through ExternalLib.Extended.Thermos matches parameter " +
+                "types (int). Available: ExternalLib.Extended.Thermos.Shake(string), " +
+                "ExternalUser.Extended.KettleGauges.Shake(Thermos, bool); Bases.Bottle and its base types were not " +
+                "searched, since ILens reads only the libraries this assembly references, not Bases, Version=1.0.0.0.",
+                text);
+        }
+        finally
+        {
+            await ILensServerFixture.DeleteWhenReleased(root);
+        }
+    }
+
+    private Task<(bool IsError, string Text)> AskExtended(
+        bool libraryRead, string kind, string memberName, string parameterType, string typeName = "Kettle") =>
+        CallTool(libraryRead ? _references.Client : _server.Client, "analyze", new()
+        {
+            ["assembly"] = Path.Combine(_fixtures, "ExternalUser.dll"),
+            ["type_name"] = $"ExternalLib.Extended.{typeName}",
+            ["member_name"] = memberName,
+            ["parameter_types"] = new[] { parameterType },
+            ["kind"] = kind,
+        });
 
     // The server that does not hold ExternalLib knows only the members ExternalUser references on
     // Kettle, so nothing shows that (string) fits none of Kettle's methods, and the error names

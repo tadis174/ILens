@@ -361,15 +361,16 @@ public sealed class NamesakeTests : IClassFixture<ILensServerFixture>
 
     [Theory]
     [MemberData(nameof(Refusals))]
-    public async Task Decompile_ANameThatSelectsNoSingleMethod_IsRefusedWithTheMethodsOfItsName(
+    public async Task UsedBy_ANameThatSelectsNoSingleMethod_IsRefusedWithTheMethodsOfItsName(
         string typeName, string memberName, string? parameterType, string error)
     {
         var question = Question(typeName);
         question["member_name"] = memberName;
+        question["kind"] = "used_by";
         if (parameterType is not null)
             question["parameter_types"] = new[] { parameterType };
 
-        Assert.Equal($"Error: ArgumentException: {error}", await CallToolError("decompile", question));
+        Assert.Equal($"Error: ArgumentException: {error}", await CallToolError("analyze", question));
     }
 
     // The fixture type, the name, a parameter type or none, a return type or none, and the
@@ -470,12 +471,13 @@ public sealed class NamesakeTests : IClassFixture<ILensServerFixture>
 
     [Theory]
     [MemberData(nameof(Undecided))]
-    public async Task Decompile_AHintSeveralMethodsFit_IsRefusedWithWhatTellsThemApart(
+    public async Task UsedBy_AHintSeveralMethodsFit_IsRefusedWithWhatTellsThemApart(
         string typeName, string memberName, string? parameterType, string? returnType, string error)
     {
-        Assert.Equal(
-            $"Error: ArgumentException: {error}",
-            await CallToolError("decompile", Question(typeName, memberName, parameterType, returnType)));
+        var question = Question(typeName, memberName, parameterType, returnType);
+        question["kind"] = "used_by";
+
+        Assert.Equal($"Error: ArgumentException: {error}", await CallToolError("analyze", question));
     }
 
     // Each method of a pair has its own calls.

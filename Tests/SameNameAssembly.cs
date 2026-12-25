@@ -27,7 +27,14 @@ internal static class SameNameAssembly
         named.DefineDefaultConstructor(MethodAttributes.Public);
         ReturnOne(named.DefineMethod("Named", MethodAttributes.Public, typeof(int), Type.EmptyTypes));
 
+        var overloaded = module.DefineType("SameName.Overloaded", TypeAttributes.Public | TypeAttributes.Class);
+        overloaded.DefineDefaultConstructor(MethodAttributes.Public);
+        overloaded.DefineField("Value", typeof(int), FieldAttributes.Public);
+        ReturnOne(overloaded.DefineMethod("Value", MethodAttributes.Public, typeof(int), Type.EmptyTypes));
+        ReturnOne(overloaded.DefineMethod("Value", MethodAttributes.Public, typeof(int), [typeof(int)]));
+
         twice.CreateType();
+        overloaded.CreateType();
         named.CreateType();
         assembly.Save(path);
         return path;

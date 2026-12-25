@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "measuredAtUtc": "2026-12-23",
+  "measuredAtUtc": "2026-12-25",
   "charsPerToken": 4,
-  "ilensVersion": "17",
+  "ilensVersion": "18",
   "target": {
     "assembly": "ICSharpCode.Decompiler.dll",
     "version": "11.3.0.10298",

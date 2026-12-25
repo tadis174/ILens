@@ -11,7 +11,9 @@ namespace Tests;
 /// Inherited.cs, whose Twins.cs adds a method that implements for two interfaces; the classes
 /// the compiler generates in CallShapes; the assembly <see cref="RowImplementationAssembly"/>
 /// writes; and ExternalUser's Dial, whose interface IGauge only the second server can load, and
-/// its Housing, whose members Mount, a class below it, binds to IGauge's.
+/// its Housing, whose members Mount, a class below it, binds to IGauge's. For a member of another
+/// library's class, such as ExternalLib's Valve and BallValve or those <see cref="RoutedCallsAssembly"/>
+/// writes, the lines name only what the assembly names.
 /// </summary>
 public sealed class UsageRouteTests
     : IClassFixture<ILensServerFixture>, IClassFixture<ReferencesServerFixture>
@@ -350,15 +352,126 @@ public sealed class UsageRouteTests
             await Analyze(_shared.Client, _userPath, "ExternalUser.SealedDial", "Read", "used_by"));
     }
 
-    private static async Task<string> Analyze(McpClient client, string assembly, string typeName, string memberName, string kind)
+    // A member of another library's type and the question, and the answer after its header's
+    // subject. Valve's Open is called itself as well; ITap's Drain and Flow's setter are named
+    // nowhere, so no line names them; and Probe, of this assembly, binds IReading's Level to
+    // Sensor's.
+    public static TheoryData<string, string, string, string> MembersOfAnotherLibrary => new()
     {
-        CallToolResult result = await client.CallToolAsync("analyze", new Dictionary<string, object?>
+        { "Reached.Valve", "Open", "used_by", "\nExternalUser.Reached.Plumber.Start(Valve)\n" + Through("ExternalLib.Reached.ITap.Open()") },
+        {
+            "Reached.Valve", "Open", "call_sites",
+            "\nExternalUser.Reached.Plumber.Start(Valve)\n  valve.Open()\n" + Through("ExternalLib.Reached.ITap.Open()")
+        },
+        { "Reached.Valve", "Close", "used_by", Valve + "\n" + Through("ExternalLib.Reached.ITap.Close()") },
+        { "Reached.Valve", "Close", "call_sites", Valve + "\n" + Through("ExternalLib.Reached.ITap.Close()") },
+        { "Reached.Valve", "Flow", "read_by", Valve + "\n" + Through("ExternalLib.Reached.ITap.Flow") },
+        { "Reached.Valve", "Flow", "assigned_by", Valve },
+        { "Reached.Valve", "Drain", "used_by", Valve },
+        { "Reached.BallValve", "Turn", "used_by", OnlyMade + "\n" + Instead("Override", "ExternalLib.Reached.Valve.Turn()") },
+        { "Reached.BallValve", "Turn", "call_sites", OnlyMade + "\n" + Instead("Override", "ExternalLib.Reached.Valve.Turn()") },
+        { "Reached.BallValve", "Release", "used_by", OnlyMade + "\n" + Instead("Inherited", "ExternalLib.Reached.Valve.Release()") },
+        { "Reached.BallValve", "Reset", "used_by", OnlyMade + "\n" + Instead("Inherited", "ExternalLib.Reached.Valve.Reset(int)") },
+        { "Reached.Drainpipe", "Dispose", "used_by", OnlyMade + "\n" + Through("System.IDisposable.Dispose()") },
+        // NameRack's Insert(string) overrides Rack<string>'s, which is no overload it inherits.
+        { "Reached.NameRack", "Insert", "used_by", OnlyMade + "\n" + Instead("Override", "ExternalLib.Reached.Rack<>.Insert(T)") },
+        { "Reached.Mapper", "Map", "used_by", OnlyMade + "\n" + Through("ExternalLib.Reached.IMapper.Map<T>(object)") },
+        { "Reached.Mapper", "Map<T>", "used_by", OnlyMade + "\n" + Through("ExternalLib.Reached.IMapper.Map<T>(object)") },
+        // Known only from the attribute that sets it.
+        {
+            "Reached.LabelAttribute", "Text", "read_by",
+            "No readers of ExternalLib.Reached.LabelAttribute.Text\n" + Through("ExternalLib.Reached.ILabeled.Text")
+        },
+        // Fit implements ISlot<int>'s and ISlot<string>'s, of which only the second is called, and
+        // Next IFeed<string>'s, called as the IFeed<object> it converts to.
+        { "Reached.Joint", "Fit", "used_by", OnlyMade + "\n" + Through("ExternalLib.Reached.ISlot<string>.Fit(string)") },
+        { "Reached.Joint", "Next", "used_by", OnlyMade + "\n" + Through("ExternalLib.Reached.IFeed<string>.Next()") },
+        {
+            "Inherited.Sensor", "Level", "used_by",
+            "\nExternalUser.Inherited.DepthReader.Read(DepthSensor)\n" + Through("ExternalUser.Inherited.IReading.Level()")
+        },
+    };
+
+    private const string Valve = "It references: Open, Release, Reset, Turn.";
+    private const string OnlyMade = "It references: .ctor.";
+
+    private static string Instead(string heading, string member) =>
+        $"{heading}: code can call {member} instead; ask about that member for its uses.";
+
+    [Theory]
+    [MemberData(nameof(MembersOfAnotherLibrary))]
+    public async Task UsageOfAMemberOfAnotherLibrarysType_NamesTheMembersCodeCallsInItsPlace(
+        string typeName, string memberName, string kind, string ending)
+    {
+        string text = await Analyze(_references.Client, _userPath, "ExternalLib." + typeName, memberName, kind);
+
+        Assert.StartsWith(ending[0] == '\n' ? "1 " : "No ", text);
+        Assert.EndsWith(ending, text);
+    }
+
+    [Fact]
+    public async Task UsageOfAMemberThatHidesABaseClassesOne_LeavesOutWhatThatOneImplements()
+    {
+        // A call of ITap.Open() on a LockedValve runs Valve's Open(), not the one that hides it.
+        Assert.Equal(
+            "No users of ExternalLib.Reached.LockedValve.Open with 0 parameter(s)\n" +
+            "This assembly references no such overload. It references: ExternalLib.Reached.LockedValve.Open(int).",
+            await Analyze(_references.Client, _userPath, "ExternalLib.Reached.LockedValve", "Open", "used_by", parameterCount: 0));
+    }
+
+    // A type of Near.dll and its member, and the lines the answer ends with. Worker inherits Run
+    // from a class of a third library and binds it itself, so the answer is about that class;
+    // the others need Gone, which no folder
+    // holds.
+    [Theory]
+    [InlineData("Worker", "Run", "Implementation: code can call Near.IWorker.Run() instead; ask about that member for its uses.")]
+    [InlineData("Valve", "Close", "Implementation: code can call Gone.ITap.Close() instead; ask about that member for its uses.")]
+    [InlineData("Tip", "Turn",
+        "Override: code can call Near.Mid.Turn(int) instead; ask about that member for its uses.\n" +
+        "Override: code can call the member it overrides instead, on a base type ILens did not read.")]
+    [InlineData("Cup", "Shake",
+        "Not checked: whether Gone.Bottle or its base types declare Shake, which code would name there; " +
+        "ILens could not load Gone, Version=1.0.0.0")]
+    public async Task UsageOfAMemberWhoseLibraryRestsOnOthers_NamesWhatWasReadAndSaysWhatWasNot(
+        string typeName, string memberName, string lines)
+    {
+        string root = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "ILens-routes-" + Guid.NewGuid().ToString("N"))).FullName;
+        string user = RoutedCallsAssembly.Write(root);
+        try
+        {
+            await using var client = await ILensServerFixture.ConnectAsync(new StdioClientTransport(new StdioClientTransportOptions
+            {
+                Name = "ILens-routed-calls",
+                Command = ILensServerFixture.ResolveILensExecutable(),
+                Arguments = ["--allow-root", root],
+            }));
+            foreach (var kind in new[] { "used_by", "call_sites" })
+            {
+                string text = await Analyze(client, user, "Near." + typeName, memberName, kind);
+                Assert.StartsWith("No ", text);
+                Assert.Contains("\n" + lines, text);
+            }
+        }
+        finally
+        {
+            await ILensServerFixture.DeleteWhenReleased(root);
+        }
+    }
+
+    private static async Task<string> Analyze(
+        McpClient client, string assembly, string typeName, string memberName, string kind, int? parameterCount = null)
+    {
+        var arguments = new Dictionary<string, object?>
         {
             ["assembly"] = assembly,
             ["type_name"] = typeName,
             ["member_name"] = memberName,
             ["kind"] = kind,
-        });
+        };
+        if (parameterCount is not null)
+            arguments["parameter_count"] = parameterCount;
+        CallToolResult result = await client.CallToolAsync("analyze", arguments);
         string text = string.Join(
             "\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
         Assert.True(result.IsError != true, $"analyze returned an error: {text}");

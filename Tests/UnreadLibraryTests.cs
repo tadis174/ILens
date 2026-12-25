@@ -5,11 +5,12 @@ namespace Tests;
 
 /// <summary>
 /// End-to-end tests for what an answer says about a class of another assembly that was not
-/// read although the reference search found a file for the class's library. ExternalUser is
+/// read although a file for the class's library was found or lies in the folder. ExternalUser is
 /// copied into a folder of its own, beside a library the test puts there: an ExternalLib of
 /// another version that holds none of the classes, a file named ExternalLib.dll that holds
-/// another assembly, or an ExternalLib that forwards a class on. What the same answers say
-/// when no file is found is pinned with each answer's own tests.
+/// another assembly, or an ExternalLib that forwards a class on or derives one from a class of a
+/// library ExternalUser does not reference. What the same answers say when no file is found is
+/// pinned with each answer's own tests.
 /// </summary>
 public sealed class UnreadLibraryTests : IClassFixture<UnreadLibraryTests.OtherVersionFixture>
 {
@@ -141,6 +142,7 @@ public sealed class UnreadLibraryTests : IClassFixture<UnreadLibraryTests.OtherV
             "2 users of ExternalLib.Passing.IDepot.Peek(ref Crate):\n" +
             "ExternalUser.Passing.Shipper.Ship(IDepot, DepotBase)\n" +
             "ExternalUser.Passing.Shipper.Show(IDepot)\n" +
+            RouteLines.NotChecked("Peek", Gone("ExternalLib.Passing.IDepot")) + "\n" +
             KeywordOf + "ExternalLib.Passing.IDepot" + Keyword + Gone("ExternalLib.Passing.IDepot"),
             await Analyze(_otherVersion.Client, _otherVersion.User, "ExternalLib.Passing.IDepot", "Peek", "used_by"));
     }
@@ -229,6 +231,38 @@ public sealed class UnreadLibraryTests : IClassFixture<UnreadLibraryTests.OtherV
             async (client, _, user) => Assert.Equal(
                 NotShownWidget + "ILens could not load ExternalDeep, Version=4.0.0.0",
                 await NotShownOnDerivedWidget(client, user)));
+    }
+
+    // ILens reads the libraries ExternalUser references and not what those reference in turn, so
+    // Widget's base class is not read whether or not its library lies in the folder, and no
+    // answer sends the caller to look for a file.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABaseClassInALibraryTheAssemblyDoesNotReference_IsNotCalledALibraryThatCouldNotBeLoaded(
+        bool withBases)
+    {
+        const string Reason = "ILens reads only the libraries this assembly references, not Bases, Version=1.0.0.0";
+        await OnAFolder(
+            root => FarBaseAssembly.Write(root, withBases),
+            async (client, _, user) =>
+            {
+                Assert.Equal(
+                    "Not shown: what Bases.Panel and its base types declare; " + Reason,
+                    await NotShownOnDerivedWidget(client, user));
+                Assert.EndsWith(
+                    "; Bases.Panel and its base types were not searched, since " + Reason + ".",
+                    await Ask(client, "decompile", new()
+                    {
+                        ["assembly"] = user,
+                        ["type_name"] = "ExternalUser.DerivedWidget",
+                        ["member_name"] = "Paint",
+                    }));
+                Assert.EndsWith(
+                    "\nNot checked: whether ExternalUser.DerivedWidget is an attribute; its base class Bases.Panel " +
+                    "was not read, since " + Reason,
+                    await Analyze(client, user, "ExternalUser.DerivedWidget", null, "applied_to"));
+            });
     }
 
     // An assembly can name one class through two libraries. The one the class is found

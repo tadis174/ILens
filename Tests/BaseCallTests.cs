@@ -180,7 +180,7 @@ public sealed class BaseCallTests : IClassFixture<ILensServerFixture>
 
         Assert.Equal(
             "1 user of ExternalLib.BaseCalls.Hatch.Lift(int):\n" +
-            "ExternalUser.BaseCalls.Trapdoor.Later(int)", text);
+            "ExternalUser.BaseCalls.Trapdoor.Later(int)\n" + RouteLines.NotChecked("Lift"), text);
     }
 
     [Fact]

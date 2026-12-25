@@ -1,6 +1,6 @@
 # Measure the real token cost of inspecting a .NET assembly with ILens versus
 # the "dump the whole file" baseline, and write the numbers to
-# doc/why-ilens-stats.json. The user guide's "Why ILens" comparison table is
+# doc/why-ilens-stats.json. The user guide's "Purpose and limits" comparison table is
 # built from that artifact, so the table shows measured figures instead of
 # estimates.
 #

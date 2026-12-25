@@ -15,3 +15,5 @@ LICENSE
 README.md
 THIRD-PARTY-NOTICES.txt
 guide.html
+reference.html
+tadis.svg

@@ -500,6 +500,84 @@ public sealed class AssemblyHost : IDisposable
         InterfaceImplementations.Of((IMember)_decompiler.TypeSystem.MainModule.ResolveEntity(member.MetadataToken));
 
     /// <summary>
+    /// <see cref="FindImplementedInterfaceMembers"/> for <paramref name="member"/>, a member of
+    /// another assembly as the decompiler's type system holds it: what it implements for a class
+    /// of its own assembly, of the inspected one, or of the one that defines
+    /// <paramref name="asked"/>, the type the question names, which can derive from the member's
+    /// class; null where that type was not read.
+    /// </summary>
+    public (IReadOnlyList<InterfaceImplementations.Found> Members, IReadOnlyList<UnreadBase> Unread)
+        FindInterfaceMembersImplementedElsewhere(IMember member, ITypeDefinition asked) =>
+        InterfaceImplementations.Of(member,
+            [_decompiler.TypeSystem.MainModule, .. asked is null ? [] : new[] { asked.ParentModule }]);
+
+    /// <summary>
+    /// True where code of the inspected assembly can name <paramref name="method"/>, a method the
+    /// decompiler's type system holds: one the assembly defines, or one a member reference row of
+    /// it resolves to, without which no instruction names another assembly's method. A method of a
+    /// generic type counts where a row can name it with the type arguments <paramref name="method"/>
+    /// is seen with: <c>IEquatable&lt;Guid&gt;.Equals</c> is not reached by a row for
+    /// <c>IEquatable&lt;Version&gt;</c>. A method of a class that was not read has no definition to
+    /// compare, since the type system makes one anew for each row that names it, so it is compared by
+    /// its class's name and its parameters. Read without <c>_decompilerLock</c>, as
+    /// <see cref="ReadExternalBases"/> is.
+    /// </summary>
+    public bool NamesMethod(IMethod method)
+    {
+        var module = _decompiler.TypeSystem.MainModule;
+        var definition = (IMethod)method.MemberDefinition;
+        return definition.ParentModule == module
+            || MethodRowsByName[definition.Name].Any(row =>
+                Decoding.OrNull(module, row, () => module.ResolveMethod(row, default)) is { } named
+                && (named.MemberDefinition.Equals(definition) || BothUnread(named, definition))
+                && CanBeSameType(named.DeclaringType, method.DeclaringType));
+    }
+
+    private static bool BothUnread(IMethod left, IMethod right) =>
+        left.DeclaringTypeDefinition is null && right.DeclaringTypeDefinition is null
+        && left.DeclaringType.GetDefinitionOrUnknown()?.ReflectionName is { } name
+        && name == right.DeclaringType.GetDefinitionOrUnknown()?.ReflectionName
+        && left.TypeParameters.Count == right.TypeParameters.Count
+        && ParameterListComparer.Instance.Equals(left.Parameters, right.Parameters);
+
+    /// <summary>
+    /// False where two constructions of one generic type have a type argument that differs. One
+    /// that names a type parameter can stand for any type, and one for a variant type parameter
+    /// can be converted, as code calls <c>IEnumerable&lt;object&gt;</c>'s method on a list of strings.
+    /// </summary>
+    private static bool CanBeSameType(IType left, IType right)
+    {
+        var parameters = left.GetDefinition()?.TypeParameters ?? [];
+        return left.TypeArguments.Count != right.TypeArguments.Count
+            || left.TypeArguments.Zip(right.TypeArguments).Select((pair, index) =>
+                    (pair.First, pair.Second, IsVariant: index < parameters.Count && parameters[index].Variance != VarianceModifier.Invariant))
+                .All(argument => argument.IsVariant
+                    || TypeWalker.NamesTypeParameter(argument.First) || TypeWalker.NamesTypeParameter(argument.Second)
+                    // Compares the types as the runtime tells them apart, dynamic as object and nint as IntPtr.
+                    || ParameterListComparer.Instance.Equals(
+                        [new DefaultParameter(argument.First, "")], [new DefaultParameter(argument.Second, "")]));
+    }
+
+    /// <summary>
+    /// The member reference rows that name a method, by the method's name. A race between
+    /// concurrent readers costs at most a second table.
+    /// </summary>
+    private ILookup<string, MemberReferenceHandle> MethodRowsByName => _methodRowsByName ??= ReadMethodRows();
+    private ILookup<string, MemberReferenceHandle> _methodRowsByName;
+
+    private ILookup<string, MemberReferenceHandle> ReadMethodRows()
+    {
+        var metadata = _peFile.Metadata;
+        return metadata.MemberReferences
+            .Select(row => (Row: row, Name: Decoding.OrNull(() =>
+                metadata.GetMemberReference(row) is var reference && reference.GetKind() == MemberReferenceKind.Method
+                    ? metadata.GetString(reference.Name)
+                    : null)))
+            .Where(entry => entry.Name is not null)
+            .ToLookup(entry => entry.Name, entry => entry.Row, StringComparer.Ordinal);
+    }
+
+    /// <summary>
     /// The members that implement <paramref name="interfaceMember"/>, a member of an interface
     /// the inspected assembly defines, for a class of this assembly, by the rules of
     /// <see cref="InterfaceImplementations"/>, and the base classes that could not be read

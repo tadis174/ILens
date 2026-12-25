@@ -846,7 +846,8 @@ public sealed class ExtensionMethodTests : IClassFixture<ILensServerFixture>, IC
     // says that Polish is protected, so it answers, where with ExternalLib loaded the extension
     // method does.
     [Theory]
-    [InlineData(Kettle, "Pour", "1 user of ExternalLib.Extended.Kettle.Pour(int):\nExternalUser.Extended.Cook.Serve(Kettle)")]
+    [InlineData(Kettle, "Pour", "1 user of ExternalLib.Extended.Kettle.Pour(int):\nExternalUser.Extended.Cook.Serve(Kettle)\n" +
+        "Not checked: whether code reaches Pour through a base type or an interface; ILens could not load ExternalLib, Version=1.0.0.0")]
     [InlineData(Kettle, "Reset",
         $"1 user of {KettleExtensions}.Reset(Kettle) [extension method on {Kettle}]:\nExternalUser.Extended.Cook.Brew(Kettle)\n" +
         "Not checked: whether ExternalLib.Extended.Kettle or its base types have a member Reset, which C# would take first; " +
@@ -855,7 +856,8 @@ public sealed class ExtensionMethodTests : IClassFixture<ILensServerFixture>, IC
         $"1 user of {KettleExtensions}.Hot(Kettle) [extension method on {Kettle}]:\nExternalUser.Extended.Cook.Brew(Kettle)\n" +
         "Not checked: whether ExternalLib.Extended.Kettle or its base types have a member Hot, which C# would take first; " +
         "ILens could not load ExternalLib, Version=1.0.0.0")]
-    [InlineData(Lantern, "Polish", $"1 user of {Lantern}.Polish():\nExternalUser.Access.Lamplighter.Clean()")]
+    [InlineData(Lantern, "Polish", $"1 user of {Lantern}.Polish():\nExternalUser.Access.Lamplighter.Clean()\n" +
+        "Not checked: whether code reaches Polish through a base type or an interface; ILens could not load ExternalLib, Version=1.0.0.0")]
     public async Task Analyze_ThroughAnotherLibrarysTypeItCannotLoad_AMemberTheReferencesName_MeansTheMember(
         string typeName, string memberName, string expected)
     {
@@ -1462,10 +1464,10 @@ public sealed class ExtensionMethodTests : IClassFixture<ILensServerFixture>, IC
     }
 
     // The version of ExternalLib that AccessLibraryAssembly writes derives ITallStand from
-    // Bases.IStand, whose assembly no folder holds, so whether that interface has a member Height,
-    // which C# would take first, was not read, and the answer says so.
+    // Bases.IStand, whose assembly ExternalUser does not reference, so whether that interface has
+    // a member Height, which C# would take first, was not read, and the answer says so.
     [Fact]
-    public async Task Decompile_ThroughAnotherLibrarysInterfaceWhoseBaseInterfaceItCannotLoad_SaysWhatItDidNotRead()
+    public async Task Decompile_ThroughAnotherLibrarysInterfaceWhoseBaseInterfaceItDoesNotRead_SaysSo()
     {
         string root = NewFolder();
         File.Copy(_externalUserPath, Path.Combine(root, "ExternalUser.dll"));
@@ -1488,7 +1490,7 @@ public sealed class ExtensionMethodTests : IClassFixture<ILensServerFixture>, IC
             Assert.Equal($"// {AccessExtensions}.Height(ITallStand) → int [extension method on {TallStand}]", lines[0]);
             Assert.Equal(
                 $"// Not checked: whether {TallStand} or its base types have a member Height, which C# would take first; " +
-                "ILens could not load Bases, Version=1.0.0.0",
+                "ILens reads only the libraries this assembly references, not Bases, Version=1.0.0.0",
                 lines[1]);
         }
         finally

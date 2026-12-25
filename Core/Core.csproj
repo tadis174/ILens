@@ -5,7 +5,7 @@
     <AssemblyName>ILens</AssemblyName>
     <RootNamespace>ILens</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>18</Version>
+    <Version>19</Version>
     <!-- .NET appends the git commit SHA to AssemblyInformationalVersion by default,
          which makes the binary differ on every commit even when no source changed.
          Two things make that worthless here. The runtime strips the suffix before
@@ -69,7 +69,8 @@
   </ItemGroup>
   <!--
     Release flow: triggered by `dotnet publish -c Release`. Outer call:
-      1. Verify clean working tree and that Build/doc/guide.html exists;
+      1. Verify clean working tree and that Build/doc/guide.html and
+         Build/doc/reference.html exist;
          1c. every tracked PowerShell script parses (check-scripts.ps1)
       2. Read the version we're about to release from csproj; precompute the
          next-cycle version (+1) but do not bump yet
@@ -77,9 +78,10 @@
          skips). The inner build reads the release version straight from csproj.
       3b. Gate: run the end-to-end test suite (Tests/run-test.ps1) against the
          just-published exe; a failing suite fails the publish before staging.
-      4. Stage Build/dist: strip junk, copy LICENSE/README/guide.html (the
-         guide displays the same version as the just-built binary because csproj
-         has not been bumped yet), extract third-party licenses;
+      4. Stage Build/dist: strip junk, copy LICENSE, README with its
+         logo, guide.html and reference.html (the pages display the same version
+         as the just-built binary because csproj has not been bumped yet),
+         extract third-party licenses;
          4d. gate: the staged files match the allowlist (check-staged.ps1)
       5. NOW bump csproj to the next-cycle version and commit
          "Release N published. Preparing N+1."
@@ -96,7 +98,7 @@
 
     csproj's Version is forward-pointing — it always reflects the version that
     the next publish from this working tree will produce. It advances at the
-    end of each publish, not at the start, so the user guide and the binary
+    end of each publish, not at the start, so the documentation and the binary
     always agree on what version they are.
 
     Path note: every source path in the release flow is repo-root-relative via
@@ -113,15 +115,16 @@
       <Output TaskParameter="ConsoleOutput" PropertyName="_TadisGitStatus" />
     </Exec>
     <Error Condition="'$(_TadisGitStatus)' != ''" Text="Working tree is not clean. Commit or discard changes (including untracked files) before publishing.%0A$(_TadisGitStatus)" />
-    <!-- 1b. Public guide must exist; the repository holds it, and the ZIP ships it. -->
+    <!-- 1b. The public pages must exist; the repository holds them, and the ZIP ships them. -->
     <Error Condition="!Exists('$(_RepoRoot)Build\doc\guide.html')" Text="Public documentation is missing at Build\doc\guide.html. Restore it from git before publishing." />
+    <Error Condition="!Exists('$(_RepoRoot)Build\doc\reference.html')" Text="Public documentation is missing at Build\doc\reference.html. Restore it from git before publishing." />
     <!-- 1c. Every tracked PowerShell script must parse. A syntactically broken
          install.ps1 / uninstall.ps1 would otherwise ship undetected — the e2e
          tests cover the MCP server, not the install scripts. -->
     <Exec Command="pwsh -NoProfile -File &quot;$(_RepoRoot)check-scripts.ps1&quot;" WorkingDirectory="$(_RepoRoot)" />
     <!-- 2. Read the release version from csproj. Precompute the next-cycle
          version (+1) but do not write it yet — bumping happens after staging
-         so the bundled guide displays the released version. -->
+         so the bundled pages display the released version. -->
     <XmlPeek XmlInputPath="$(MSBuildProjectFullPath)" Query="/Project/PropertyGroup/Version/text()">
       <Output TaskParameter="Result" ItemName="_TadisReleaseVersionItem" />
     </XmlPeek>
@@ -145,15 +148,17 @@
     <!-- 4a. Strip incidental files from Distribution -->
     <Delete Files="$(_RepoRoot)Build\dist\$(AssemblyName).pdb" />
     <Delete Files="$(_RepoRoot)Build\dist\$(AssemblyName).xml" />
-    <!-- 4b. Copy LICENSE + top-level third-party notice + README + public guide into
-         Distribution. The guide's displayed version matches the binary because
+    <!-- 4b. Copy LICENSE + top-level third-party notice + README with its logo + the
+         public pages into Distribution. The pages' displayed version matches the binary because
          csproj has not been bumped yet. The set of files produced at
          Build/dist/ root must match third-party-licenses/staged-allowlist.txt;
          step 4d's gate reads that file and fails if anything diverges. -->
     <Copy SourceFiles="$(_RepoRoot)LICENSE" DestinationFolder="$(_RepoRoot)Build\dist\" />
     <Copy SourceFiles="$(_RepoRoot)THIRD-PARTY-NOTICES.txt" DestinationFolder="$(_RepoRoot)Build\dist\" />
     <Copy SourceFiles="$(_RepoRoot)README.md" DestinationFolder="$(_RepoRoot)Build\dist\" />
+    <Copy SourceFiles="$(_RepoRoot)tadis.svg" DestinationFolder="$(_RepoRoot)Build\dist\" />
     <Copy SourceFiles="$(_RepoRoot)Build\doc\guide.html" DestinationFolder="$(_RepoRoot)Build\dist\" />
+    <Copy SourceFiles="$(_RepoRoot)Build\doc\reference.html" DestinationFolder="$(_RepoRoot)Build\dist\" />
     <!-- 4c. Stage third-party attribution from third-party-licenses/. The repo-root
          layout already mirrors the ZIP layout (flat per-source filenames plus
          INDEX.md), so the publish target just copies the shippable subset:

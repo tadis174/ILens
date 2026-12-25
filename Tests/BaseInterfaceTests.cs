@@ -257,11 +257,13 @@ public sealed class BaseInterfaceTests : IClassFixture<ILensServerFixture>, ICla
         "1 user of ExternalLib.Inherited.Spindle.Twirl():\nExternalUser.Inherited.GapReader.Turn(Lathe)")]
     // Micrometer and Comparator declare Gap() and Gap(int) themselves, in two orders: a call of
     // their override names Caliper's Gap(), which is no use of the override, as for a class of
-    // this assembly.
+    // this assembly, so the answer names Caliper's.
     [InlineData("ExternalLib.Inherited.Micrometer", "Gap",
-        "No users of ExternalLib.Inherited.Micrometer.Gap\nThis assembly references no member of ExternalLib.Inherited.Micrometer.")]
+        "No users of ExternalLib.Inherited.Micrometer.Gap\nThis assembly references no member of ExternalLib.Inherited.Micrometer.\n" +
+        "Override: code can call ExternalLib.Inherited.Caliper.Gap() instead; ask about that member for its uses.")]
     [InlineData("ExternalLib.Inherited.Comparator", "Gap",
-        "No users of ExternalLib.Inherited.Comparator.Gap\nThis assembly references no member of ExternalLib.Inherited.Comparator.")]
+        "No users of ExternalLib.Inherited.Comparator.Gap\nThis assembly references no member of ExternalLib.Inherited.Comparator.\n" +
+        "Override: code can call ExternalLib.Inherited.Caliper.Gap() instead; ask about that member for its uses.")]
     public async Task UsedBy_ThroughAnotherLibrarysType_AnInheritedMemberIsAnsweredForTheTypeThatDeclaresIt(
         string typeName, string memberName, string expected)
     {

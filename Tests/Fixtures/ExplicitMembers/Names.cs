@@ -28,6 +28,19 @@ namespace ExplicitMembers.Names
         public new int Value = 3;
     }
 
+    // Two methods of a name, and a class that hides both with a field.
+    public class Overloaded
+    {
+        public int Value() => 1;
+
+        public int Value(int x) => x;
+    }
+
+    public class FieldOverMethods : Overloaded
+    {
+        public new int Value = 6;
+    }
+
     public class MethodOverProperty : Base
     {
         public new int Count() => 4;

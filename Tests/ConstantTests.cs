@@ -28,7 +28,7 @@ public sealed class ConstantTests
         "parameter or member of its type.";
 
     private const string CannotTell = "ILens cannot tell whether {0} is a constant, whose value the compiler copies " +
-        "into each use: no assembly it found defines {1}";
+        "into each use{2}: no assembly it found defines {1}";
 
     private readonly ILensServerFixture _shared;
     private readonly ReferencesServerFixture _references;
@@ -115,12 +115,12 @@ public sealed class ConstantTests
     [Theory]
     [InlineData("ExternalLib.Shade", "Dark",
         "This assembly references no member of ExternalLib.Shade.",
-        ", which comes from ExternalLib, Version=1.0.0.0.")]
+        ", which comes from ExternalLib, Version=1.0.0.0.", ", or whether code reaches it through a base type or an interface")]
     [InlineData("ExternalLib.Limits", "Most",
         "This assembly neither defines nor references a type of that name.",
-        ".")]
+        ".", "")]
     public async Task Analyze_AMemberOfATypeILensCannotLoad_SaysAConstantIsNotRuledOut(
-        string typeName, string memberName, string reason, string origin)
+        string typeName, string memberName, string reason, string origin, string reached)
     {
         string text = await CallToolText(_shared.Client, "analyze", new()
         {
@@ -132,7 +132,7 @@ public sealed class ConstantTests
 
         Assert.Equal(
             $"No readers of {typeName}.{memberName}\n{reason}\n" +
-            string.Format(CannotTell, memberName, typeName) + origin,
+            string.Format(CannotTell, memberName, typeName, reached) + origin,
             text);
     }
 

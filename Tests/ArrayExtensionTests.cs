@@ -234,13 +234,14 @@ public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, ICl
     // a name that methods for both bear finds both: on a string, as SpanUsers.UseText calls it,
     // Initial runs the one for ReadOnlySpan<char>, not the one for IEnumerable<char>.
     [Fact]
-    public async Task Decompile_ThroughAString_ANameAnInterfaceMethodBears_FindsTheReadOnlySpansAsWell()
+    public async Task UsedBy_ThroughAString_ANameAnInterfaceMethodBears_FindsTheReadOnlySpansAsWell()
     {
-        var (isError, text) = await CallTool("decompile", new()
+        var (isError, text) = await CallTool("analyze", new()
         {
             ["assembly"] = _modernUserPath,
             ["type_name"] = "System.String",
             ["member_name"] = "Initial",
+            ["kind"] = "used_by",
         });
 
         Assert.True(isError);
@@ -613,13 +614,14 @@ public sealed class ArrayExtensionTests : IClassFixture<ILensServerFixture>, ICl
     }
 
     [Fact]
-    public async Task Decompile_ThroughAnArrayOfAnotherLibrarysType_ANameTwoMethodsThatApplyBear_IsAnOverloadError()
+    public async Task UsedBy_ThroughAnArrayOfAnotherLibrarysType_ANameTwoMethodsThatApplyBear_IsAnOverloadError()
     {
-        var (isError, text) = await CallTool(_references.Client, "decompile", new()
+        var (isError, text) = await CallTool(_references.Client, "analyze", new()
         {
             ["assembly"] = _externalUserPath,
             ["type_name"] = Beams,
             ["member_name"] = "Glue",
+            ["kind"] = "used_by",
         });
 
         Assert.True(isError);

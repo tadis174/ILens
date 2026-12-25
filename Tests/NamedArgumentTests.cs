@@ -136,17 +136,22 @@ public sealed class NamedArgumentTests
         {
             Trait, "Kind", "assigned_by",
             $"3 writers of {Trait}.Kind (via set_Kind):\n{N}.Direct\n{N}.ThroughLocalClass\n{N}.TraitInCode.Make()\n" +
+            RouteLines.NotChecked("Kind") + "\n" +
             $"Not checked: whether ExternalLib.OwnTraitAttribute, ExternalLib.SubTraitAttribute inherit Kind from {Trait}; {Library}"
         },
         {
             Trait, "Kind", "used_by",
             $"3 users of {Trait}.Kind (via set_Kind):\n{N}.Direct\n{N}.ThroughLocalClass\n{N}.TraitInCode.Make()\n" +
+            RouteLines.NotChecked("Kind") + "\n" +
             $"Not checked: whether ExternalLib.OwnTraitAttribute, ExternalLib.SubTraitAttribute inherit Kind from {Trait}; {Library}"
         },
         // Members no reference row names: a property and its setter, and a field.
-        { Trait, "Caption", "assigned_by", $"1 writer of {Trait}.Caption:\n{N}.Captioned" },
-        { Trait, "Caption", "read_by", $"No readers of {Trait}.Caption" },
-        { Trait, "set_Caption", "used_by", $"1 user of {Trait}.set_Caption:\n{N}.Captioned" },
+        { Trait, "Caption", "assigned_by", $"1 writer of {Trait}.Caption:\n{N}.Captioned\n" + RouteLines.NotChecked("Caption") },
+        { Trait, "Caption", "read_by", $"No readers of {Trait}.Caption\n" + RouteLines.NotChecked("Caption") },
+        {
+            Trait, "set_Caption", "used_by",
+            $"1 user of {Trait}.set_Caption:\n{N}.Captioned\n" + RouteLines.NotChecked("set_Caption")
+        },
         { Trait, "Rank", "assigned_by", $"1 writer of {Trait}.Rank:\n{N}.Direct" },
         { Trait, "Rank", "read_by", $"No readers of {Trait}.Rank" },
         // The line that names what the assembly references names those members too.
@@ -154,13 +159,15 @@ public sealed class NamedArgumentTests
             Trait, "Unset", "assigned_by",
             $"No writers of {Trait}.Unset\n" +
             $"This assembly references no member Unset of {Trait}. It references: .ctor, Caption, Kind, Rank.\n" +
-            "ILens cannot tell whether Unset is a constant, whose value the compiler copies into each use: " +
+            "ILens cannot tell whether Unset is a constant, whose value the compiler copies into each use, " +
+            "or whether code reaches it through a base type or an interface: " +
             $"no assembly it found defines {Trait}, which comes from ExternalLib, Version=1.0.0.0."
         },
         // Asked for on a derived class, the name is taken as named on that class.
         {
             "ExternalLib.SubTraitAttribute", "Kind", "assigned_by",
             $"1 writer of ExternalLib.SubTraitAttribute.Kind:\n{N}.ThroughLibraryClass\n" +
+            RouteLines.NotChecked("Kind") + "\n" +
             $"Not checked: whether ExternalLib.OwnTraitAttribute, {Trait}, {N}.LocalTraitAttribute inherit Kind " +
             $"from ExternalLib.SubTraitAttribute; {Library}"
         },
@@ -169,6 +176,7 @@ public sealed class NamedArgumentTests
         {
             "ExternalLib.Plaque", "Caption", "assigned_by",
             $"1 writer of ExternalLib.Plaque.Caption (via set_Caption):\n{N}.TraitInCode.MakePlaque()\n" +
+            RouteLines.NotChecked("Caption") + "\n" +
             $"Not checked: whether {Trait} inherits Caption from ExternalLib.Plaque; {Library}"
         },
     };

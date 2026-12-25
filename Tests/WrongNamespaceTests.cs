@@ -181,7 +181,7 @@ public sealed class WrongNamespaceTests : IClassFixture<ILensServerFixture>
             ["limit"] = 0,
         });
 
-        Assert.StartsWith("9 users of ExternalLib.Extended.Kettle", text);
+        Assert.StartsWith("10 users of ExternalLib.Extended.Kettle", text);
     }
 
     // CallShapes writes these types as type codes in its signatures.

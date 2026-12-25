@@ -286,13 +286,14 @@ public sealed class ArrayRankTests : IClassFixture<ILensServerFixture>
 
     // The overload error lists overloads that differ in their arrays alone apart.
     [Fact]
-    public async Task Decompile_WithoutAHint_ListsTheOverloadsWithTheirArraysDimensions()
+    public async Task UsedBy_WithoutAHint_ListsTheOverloadsWithTheirArraysDimensions()
     {
-        string text = await CallToolError("decompile", new()
+        string text = await CallToolError("analyze", new()
         {
             ["assembly"] = _callShapesPath,
             ["type_name"] = $"{Ranks}.Grid",
             ["member_name"] = "Take",
+            ["kind"] = "used_by",
         });
 
         Assert.Equal(

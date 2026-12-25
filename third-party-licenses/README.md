@@ -123,7 +123,7 @@ has staged `Build/dist/` and before it raises the version and commits.
 Verifies the staged contents match an allowlist:
 
 - `Build/dist/` root is exactly `ILens.exe`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`,
-  `README.md`, `guide.html`. The only allowed subdirectory is `third-party-licenses/`.
+  `README.md`, `guide.html`, `reference.html`, `tadis.svg`. The only allowed subdirectory is `third-party-licenses/`.
 - `Build/dist/third-party-licenses/` contains exactly `INDEX.md` plus the
   filenames named on `License:` and `Notice:` lines in INDEX.md. No subdirectories.
 

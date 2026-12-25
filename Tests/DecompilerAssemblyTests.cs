@@ -1803,7 +1803,7 @@ public sealed class DecompilerAssemblyTests : IClassFixture<ILensServerFixture>
     [Theory]
     [InlineData(null)]
     [InlineData("ThisTypeDoesNotExist")]
-    public async Task DecompileMethod_OnAnIndexerAccessorWithoutAMatchingHint_ListsEveryIndexer(string? parameterType)
+    public async Task UsedBy_OnAnIndexerAccessorWithoutAMatchingHint_ListsEveryIndexer(string? parameterType)
     {
         // Without a hint, or with one no indexer satisfies, the answer names every getter
         // rather than returning whichever indexer comes first.
@@ -1813,11 +1813,12 @@ public sealed class DecompilerAssemblyTests : IClassFixture<ILensServerFixture>
             ["assembly"] = _server.CoreLibPath,
             ["type_name"] = type.FullName!,
             ["member_name"] = "get_Item",
+            ["kind"] = "used_by",
         };
         if (parameterType is not null)
             arguments["parameter_types"] = new[] { parameterType };
 
-        var (result, text) = await CallToolExpectingError("decompile", arguments);
+        var (result, text) = await CallToolExpectingError("analyze", arguments);
 
         Assert.True(result.IsError, $"Expected an error naming every indexer, got: {text}");
         foreach (var indexer in indexers)

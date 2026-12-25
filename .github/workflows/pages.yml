@@ -1,10 +1,11 @@
-name: Deploy guide to GitHub Pages
+name: Deploy documentation to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
       - 'Build/doc/guide.html'
+      - 'Build/doc/reference.html'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -30,12 +31,12 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v6
 
-      - name: Stage the user guide for Pages
+      - name: Stage the user guide and the tool reference for Pages
         run: |
           mkdir -p _site
-          cp Build/doc/guide.html _site/
+          cp Build/doc/guide.html Build/doc/reference.html _site/
 
-      - name: Upload the user guide as Pages artifact
+      - name: Upload the pages as Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: _site

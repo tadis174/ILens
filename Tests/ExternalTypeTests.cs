@@ -427,29 +427,48 @@ public sealed class ExternalTypeTests : IClassFixture<ILensServerFixture>
         string text = await CallToolText("analyze", arguments);
 
         Assert.Equal(header, text.Split('\n')[0]);
-        Assert.Equal(expected.Order(), ResultLines(text).Order());
+        // The line that ends an answer about a method, a property or an event, whose library this
+        // server does not read, is pinned where a whole answer is.
+        Assert.Equal(expected.Order(), ResultLines(text).Where(line => line != RouteLines.NotChecked(memberName)).Order());
     }
 
-    [Theory]
-    [InlineData(null, "'Paint' on ExternalLib.Widget has 2 matching overloads; specify parameter_count or parameter_types to disambiguate: ExternalLib.Widget.Paint(), ExternalLib.Widget.Paint(int).")]
-    [InlineData("string", "No overload of 'Paint' on ExternalLib.Widget matches parameter types (string). Available: ExternalLib.Widget.Paint(), ExternalLib.Widget.Paint(int).")]
-    public async Task Analyze_OnAnOverloadedReferencedMethod_NeedsAHintThatSelectsOne(
-        string? parameterType, string expected)
+    [Fact]
+    public async Task Analyze_OnAnOverloadedReferencedMethod_NeedsAHintThatSelectsOne()
     {
-        var arguments = new Dictionary<string, object?>
+        var (result, text) = await CallToolExpectingError("analyze", new()
         {
             ["assembly"] = _externalUserPath,
             ["type_name"] = "ExternalLib.Widget",
             ["member_name"] = "Paint",
             ["kind"] = "used_by",
-        };
-        if (parameterType is not null)
-            arguments["parameter_types"] = new[] { parameterType };
-
-        var (result, text) = await CallToolExpectingError("analyze", arguments);
+        });
 
         Assert.True(result.IsError, $"Expected an error, got: {text}");
-        Assert.Contains(expected, text);
+        Assert.Contains(
+            "'Paint' on ExternalLib.Widget has 2 matching overloads; specify parameter_count or parameter_types to disambiguate: ExternalLib.Widget.Paint(), ExternalLib.Widget.Paint(int).",
+            text);
+    }
+
+    // Widget's library is not read, so it may have a Paint(string), which nothing here uses.
+    [Theory]
+    [InlineData("used_by", "users of")]
+    [InlineData("call_sites", "calls to")]
+    public async Task Analyze_AHintThatFitsNoReferencedOverloadOfATypeNotRead_SaysNothingUsesIt(string kind, string subject)
+    {
+        string text = await CallToolText("analyze", new()
+        {
+            ["assembly"] = _externalUserPath,
+            ["type_name"] = "ExternalLib.Widget",
+            ["member_name"] = "Paint",
+            ["kind"] = kind,
+            ["parameter_types"] = new[] { "string" },
+        });
+
+        Assert.Equal(
+            $"No {subject} ExternalLib.Widget.Paint with parameter types (string)\n" +
+            "This assembly references no such overload. It references: ExternalLib.Widget.Paint(), ExternalLib.Widget.Paint(int).\n" +
+            "Not checked: whether ExternalLib.Widget or its base types have such an overload, and whether code uses it through a base type; ILens could not load ExternalLib, Version=1.0.0.0",
+            text);
     }
 
     [Theory]
@@ -537,7 +556,8 @@ public sealed class ExternalTypeTests : IClassFixture<ILensServerFixture>
                 "This assembly references no member paint of ExternalLib.Widget. " +
                 "It references: .ctor, Changed, Count, Label, Paint, Size.",
                 // A constant leaves no reference, and this server cannot load ExternalLib to rule one out.
-                "ILens cannot tell whether paint is a constant, whose value the compiler copies into each use: " +
+                "ILens cannot tell whether paint is a constant, whose value the compiler copies into each use, " +
+                "or whether code reaches it through a base type or an interface: " +
                 "no assembly it found defines ExternalLib.Widget, which comes from ExternalLib, Version=1.0.0.0.",
             },
             ResultLines(text));

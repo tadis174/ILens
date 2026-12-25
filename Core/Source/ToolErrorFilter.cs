@@ -42,12 +42,14 @@ internal static class ToolErrorFilter
             }
             catch (Exception ex)
             {
+                // The error that carries overloads for decompile reads as the kind it is.
+                var kind = ex is SymbolResolver.OverloadsException ? typeof(ArgumentException) : ex.GetType();
                 return new CallToolResult
                 {
                     IsError = true,
                     Content = new List<ContentBlock>
                     {
-                        new TextContentBlock { Text = $"Error: {ex.GetType().Name}: {ex.Message}" }
+                        new TextContentBlock { Text = $"Error: {kind.Name}: {ex.Message}" }
                     }
                 };
             }

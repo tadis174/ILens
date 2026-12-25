@@ -9,10 +9,12 @@ namespace Tests;
 /// before an extension method of ExternalUser: its classes ExternalLib.Access.Gizmo and Shelf
 /// declare the methods Tune and Sort as internal, with InternalsVisibleTo naming ExternalUser or
 /// without it, and its interface ExternalLib.Access.ITallStand derives from Bases.IStand, an
-/// interface of an assembly Bases that is not written. It stands for a version of the library
-/// other than the one ExternalUser was compiled against, whose Gizmo.Tune is public, which grants
-/// nothing and whose ITallStand derives from its own IStand. A fixture project cannot stand in
-/// for it, since it would have to build a second ExternalLib.dll.
+/// interface of an assembly Bases that is not written, as its class ExternalLib.Extended.Thermos,
+/// which declares Shake(string) alone, derives from that assembly's class Bases.Bottle. It stands
+/// for a version of the library other than the one ExternalUser was compiled against, whose
+/// Gizmo.Tune is public, which grants nothing, and whose ITallStand derives from its own IStand and
+/// Thermos from no class. A fixture project cannot stand in for it, since it would have to build a
+/// second ExternalLib.dll.
 /// </summary>
 internal static class AccessLibraryAssembly
 {
@@ -31,7 +33,13 @@ internal static class AccessLibraryAssembly
         DefineClass(module, "ExternalLib.Access.Gizmo", "Tune");
         DefineClass(module, "ExternalLib.Access.Shelf", "Sort");
         module.DefineType("ExternalLib.Access.ITallStand",
-            TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract, null, [BaseInterface()]).CreateType();
+            TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract, null,
+            [BaseType("Bases.IStand", TypeAttributes.Interface | TypeAttributes.Abstract)]).CreateType();
+        var thermos = module.DefineType("ExternalLib.Extended.Thermos", TypeAttributes.Public | TypeAttributes.Class,
+            BaseType("Bases.Bottle", TypeAttributes.Class));
+        thermos.DefineMethod("Shake", MethodAttributes.Public | MethodAttributes.HideBySig, typeof(void), [typeof(string)])
+            .GetILGenerator().Emit(OpCodes.Ret);
+        thermos.CreateType();
         assembly.Save(Path.Combine(folder, "ExternalLib.dll"));
     }
 
@@ -49,13 +57,13 @@ internal static class AccessLibraryAssembly
     }
 
     /// <summary>
-    /// The interface Bases.IStand of an assembly Bases, version 1.0.0.0, that is built in memory
-    /// only, so a type that derives from it names an assembly no folder holds.
+    /// The public type <paramref name="name"/> of an assembly Bases, version 1.0.0.0, that is built
+    /// in memory only, so a type that derives from it names an assembly no folder holds.
     /// </summary>
-    private static Type BaseInterface() =>
+    private static Type BaseType(string name, TypeAttributes attributes) =>
         AssemblyBuilder.DefineDynamicAssembly(
                 new AssemblyName("Bases") { Version = new Version(1, 0, 0, 0) }, AssemblyBuilderAccess.Run)
             .DefineDynamicModule("Bases")
-            .DefineType("Bases.IStand", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract)
+            .DefineType(name, TypeAttributes.Public | attributes)
             .CreateType();
 }

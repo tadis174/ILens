@@ -6,10 +6,11 @@ namespace ILens;
 
 /// <summary>
 /// What the reference search made of the library a class comes from, for a class ILens did not
-/// read: the library was not loaded, the file found under its name holds another assembly, or
-/// the library was loaded and does not hold the class. An answer that leaves something out for
-/// want of the class says which, since each calls for something else: a folder to add, a file
-/// that is not what its name says, or another build of the library.
+/// read: the library was not loaded, the library was never searched for, the file found under
+/// its name holds another assembly, or the library was loaded and does not hold the class. An
+/// answer that leaves something out for want of the class says which, since each calls for
+/// something else: a folder to add, nothing a folder can change, a file that is not what its
+/// name says, or another build of the library.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,12 +24,22 @@ namespace ILens;
 /// only passes the name on.
 /// </para>
 /// <para>
+/// The search is asked for the libraries the inspected assembly references and for those a
+/// loaded library forwards a type to, and not for what the other libraries reference. So the
+/// base class of another library's class can come from a library that was never searched for,
+/// and is not read although the file may lie in an allowed root.
+/// </para>
+/// <para>
 /// Library behavior, read in ICSharpCode.Decompiler 11.3.0.10298:
 /// <c>TypeProvider.GetTypeFromReference</c> looks for the class in the library the reference
 /// resolves to, and in every loaded module where it resolves to none;
 /// <c>DefaultAssemblyReference.Resolve</c>, <c>MetadataModule.GetTypeDefinition</c> and
-/// <c>MetadataModule.ResolveForwardedType</c> find a library and follow a forward as described.
-/// The cases: UnreadLibraryTests, which pin the answers and not the rules behind them.
+/// <c>MetadataModule.ResolveForwardedType</c> find a library and follow a forward as described;
+/// <c>DecompilerTypeSystem.InitializeCoreAsync</c> searches for the libraries described, and for
+/// an assembly built for .NET, .NET Core or .NET Standard also for
+/// <see cref="AlwaysSearchedForNet"/>. The cases: UnreadLibraryTests, which pin the answers and
+/// not the rules behind them; for the two libraries always searched for, none, since every .NET
+/// runtime holds both.
 /// </para>
 /// </remarks>
 /// <param name="Name">The library, as the reference to it names it.</param>
@@ -36,10 +47,19 @@ namespace ILens;
 /// <param name="File">The file loaded for the library, or null when none was.</param>
 /// <param name="FoundVersion">The version of the assembly in that file, when it is the library.</param>
 /// <param name="Holds">The assembly that file holds, when it is another one.</param>
-public sealed record UnreadLibrary(string Name, Version Version, string File, Version FoundVersion, string Holds)
+/// <param name="Searched">Whether the reference search was asked for the library.</param>
+public sealed record UnreadLibrary(
+    string Name, Version Version, string File, Version FoundVersion, string Holds, bool Searched = true)
 {
     // A chain of forwards in valid metadata is one or two steps long; the bound ends a cycle.
     private const int MaxForwards = 8;
+
+    /// <summary>
+    /// The libraries the decompiler searches for whether or not an assembly built for .NET, .NET
+    /// Core or .NET Standard references them.
+    /// </summary>
+    private static readonly string[] AlwaysSearchedForNet =
+        ["System.Runtime.InteropServices", "System.Runtime.CompilerServices.Unsafe"];
 
     /// <summary>
     /// What stands for the library of a class of the assembly itself whose base types cannot be
@@ -120,7 +140,8 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
         var notLoaded = new List<string>();
         foreach (var (_, libraries) in classes)
         {
-            var named = string.Join(" or ", libraries.Where(library => library.File is null).Select(library => library.Reference));
+            var named = string.Join(" or ",
+                libraries.Where(library => library is { File: null, Searched: true }).Select(library => library.Reference));
             if (named.Length > 0 && !notLoaded.Contains(named))
                 notLoaded.Add(named);
         }
@@ -129,6 +150,14 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
             notLoaded.Add($"the assembly that defines {(unattributed == 1 ? "it" : "them")}");
         if (notLoaded.Count > 0)
             clauses.Add("ILens could not load " + string.Join(" and ", notLoaded));
+
+        var notSearched = classes.SelectMany(unreadClass => unreadClass.Libraries)
+            .Where(library => !library.Searched)
+            .Select(library => library.Reference)
+            .Distinct()
+            .ToList();
+        if (notSearched.Count > 0)
+            clauses.Add($"ILens reads only the libraries this assembly references, not {string.Join(" or ", notSearched)}");
 
         var found = classes.SelectMany(unreadClass => unreadClass.Libraries
             .Where(library => library.File is not null)
@@ -166,7 +195,8 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
             {
                 var namedLikeIt = modules.FirstOrDefault(module =>
                     Is(Path.GetFileNameWithoutExtension(module.MetadataFile.FileName), name));
-                return new(name, version, namedLikeIt?.MetadataFile.FileName, null, namedLikeIt?.AssemblyName);
+                return new(name, version, namedLikeIt?.MetadataFile.FileName, null, namedLikeIt?.AssemblyName,
+                    Searched: namedLikeIt is not null || WasSearchedFor(loaded, name));
             }
 
             if (step == MaxForwards || ForwardOf(library.MetadataFile, type) is not { } target)
@@ -180,6 +210,34 @@ public sealed record UnreadLibrary(string Name, Version Version, string File, Ve
 
         MetadataModule Named(string assembly) => modules.FirstOrDefault(module => Is(module.AssemblyName, assembly));
         static bool Is(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether the reference search was asked for the library named <paramref name="name"/>: the
+    /// inspected assembly, <paramref name="loaded"/>'s main module, references it, a loaded module
+    /// forwards a type to it, or it is one of <see cref="AlwaysSearchedForNet"/>.
+    /// </summary>
+    private static bool WasSearchedFor(ICompilation loaded, string name)
+    {
+        if (AlwaysSearchedForNet.Contains(name, StringComparer.OrdinalIgnoreCase)
+            && loaded.MainModule.MetadataFile.DetectTargetFrameworkId() is { } target
+            && (target.StartsWith(".NETCoreApp", StringComparison.OrdinalIgnoreCase)
+                || target.StartsWith(".NETStandard", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        return loaded.Modules.OfType<MetadataModule>().Any(module =>
+        {
+            var metadata = module.MetadataFile.Metadata;
+            var references = module == loaded.MainModule
+                ? metadata.AssemblyReferences
+                : metadata.ExportedTypes
+                    .Select(type => metadata.GetExportedType(type).Implementation)
+                    .Where(implementation => implementation.Kind == HandleKind.AssemblyReference)
+                    .Select(implementation => (AssemblyReferenceHandle)implementation)
+                    .Distinct();
+            return references.Any(reference => string.Equals(
+                metadata.GetString(metadata.GetAssemblyReference(reference).Name), name, StringComparison.OrdinalIgnoreCase));
+        });
     }
 
     /// <summary>

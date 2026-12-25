@@ -55,7 +55,7 @@ function Normalize-Text([string]$text) {
 function Get-VendoredLocalFilename([string]$url) {
     $last = ($url -split '/')[-1]
     switch -regex ($last) {
-        '^LICENSE(\.[Tt][Xx][Tt]|\.md)?$'              { return 'LICENSE' }
+        '^(LICENSE|OFL)(\.[Tt][Xx][Tt]|\.md)?$'              { return 'LICENSE' }
         '^NOTICE(\.[Tt][Xx][Tt]|\.md)?$'               { return 'NOTICE' }
         '^THIRD-PARTY-NOTICES\.[Tt][Xx][Tt]$'          { return 'THIRD-PARTY-NOTICES.txt' }
         default                                        { return $last }

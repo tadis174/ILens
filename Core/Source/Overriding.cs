@@ -186,6 +186,20 @@ public static class Overriding
     }
 
     /// <summary>
+    /// True where <paramref name="method"/> keeps code that names it from reaching
+    /// <paramref name="inherited"/>, a method of a base type of its class: it overrides that one or
+    /// hides it, having its name and its parameters as the class sees the base type, whose type
+    /// parameters it gives.
+    /// </summary>
+    public static bool HidesOrOverrides(IMethod method, IMethod inherited) =>
+        method.Name == inherited.Name
+        && method.DeclaringTypeDefinition is { } declaring
+        && Decoding.Walked(declaring.GetAllBaseTypes()).Any(baseType =>
+            !declaring.Equals(baseType.GetDefinition())
+            && baseType.GetDefinition()?.Equals(inherited.DeclaringTypeDefinition) == true
+            && SameParameters(method, inherited.MemberDefinition.Specialize(baseType.GetSubstitution())));
+
+    /// <summary>
     /// True for two members of one name that take the same parameters, a method and an accessor
     /// alike. ILSpy's <c>SignatureComparer</c> tells a method from an accessor by its kind.
     /// </summary>

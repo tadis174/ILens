@@ -12,7 +12,7 @@ $zipUrl     = 'https://github.com/tadis174/ILens/releases/latest/download/ILens-
 $tempZip    = Join-Path $env:TEMP ("ILens-install-" + [guid]::NewGuid() + ".zip")
 $guideUrl   = 'https://tadis174.github.io/ILens/guide.html'
 $issuesUrl  = 'https://github.com/tadis174/ILens/issues'
-$troubleshootingUrl = "${guideUrl}#appendix-install-troubleshooting"
+$troubleshootingUrl = "${guideUrl}#troubleshooting"
 
 function Write-Step    { param([string]$Message) Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Success { param([string]$Message) Write-Host $Message -ForegroundColor Green }

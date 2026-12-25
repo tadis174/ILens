@@ -96,9 +96,12 @@ public static class InterfaceImplementations
     /// gives. <c>Unread</c> holds the types that could not be read and may declare more such
     /// members: the base types of the member's own class where a base type can bind it
     /// (<see cref="DependsOnBaseTypes"/>), and those of each class below that can bind it by
-    /// name.
+    /// name. The classes below are those of the member's own module and of <paramref name="below"/>,
+    /// given where the member is another assembly's: a class of a further assembly can derive from
+    /// the member's class and bind an interface to what it inherits.
     /// </summary>
-    public static (IReadOnlyList<Found> Members, IReadOnlyList<UnreadBase> Unread) Of(IMember member)
+    public static (IReadOnlyList<Found> Members, IReadOnlyList<UnreadBase> Unread) Of(
+        IMember member, params IReadOnlyList<IModule> below)
     {
         var results = new Results();
         foreach (var implemented in RowsOf(member))
@@ -150,7 +153,7 @@ public static class InterfaceImplementations
         if (member.Accessibility == Accessibility.Public && declaring is { Kind: TypeKind.Class, IsSealed: false })
         {
             var bindsByName = !member.IsStatic && member is not IMethod { IsConstructor: true };
-            foreach (var type in declaring.ParentModule.TypeDefinitions)
+            foreach (var type in below.Prepend(declaring.ParentModule).Distinct().SelectMany(module => module.TypeDefinitions))
             {
                 // A class whose base types cannot all be read may derive from the member's class
                 // and bind it, so the answer names it as not checked.

@@ -49,3 +49,9 @@ whose attributions are in `dotnet-runtime-THIRD-PARTY-NOTICES.txt`.
 - Notes: transitive dependency via `ICSharpCode.ILSpyX`
 - Packages:
   - K4os.Compression.LZ4
+
+## Noto fonts
+- License: `noto-fonts-LICENSE` (OFL-1.1)
+- Source: https://github.com/notofonts/latin-greek-cyrillic
+- Notes: Noto Sans and Noto Sans Mono are embedded in the documentation pages `guide.html` and `reference.html`, not in the program.
+- Packages: (none — fonts, not NuGet packages)

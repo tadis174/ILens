@@ -37,6 +37,7 @@ public sealed class NameLookupTests : IClassFixture<ILensServerFixture>
     {
         // The member of the more derived class, whatever kind the base class's member is.
         { "FieldOverMethod", "Value", null, $"// {Names}.FieldOverMethod.Value" },
+        { "FieldOverMethods", "Value", null, $"// {Names}.FieldOverMethods.Value" },
         { "MethodOverProperty", "Count", null, $"// {Names}.MethodOverProperty.Count() → int" },
         { "PropertyOverField", "Size", null, $"// {Names}.PropertyOverField.Size" },
         { "FieldOverEvent", "Changed", null, $"// {Names}.FieldOverEvent.Changed" },
@@ -173,14 +174,14 @@ public sealed class NameLookupTests : IClassFixture<ILensServerFixture>
         { "decompile", "Single", "get_Item", $"Member 'get_Item' not found on {Names}.Single, {NotFoundOn}." },
         // Several constructors are told apart like any overloads.
         {
-            "decompile", "Ctors", "Ctors",
+            "used_by", "Ctors", "Ctors",
             $"'.ctor' on {Names}.Ctors has 2 matching overloads; specify parameter_count or parameter_types " +
             $"to disambiguate: {Names}.Ctors..ctor(), {Names}.Ctors..ctor(int)."
         },
         // So are two extension methods of the name for the class, in their order, without the
         // one of the name for another class.
         {
-            "decompile", "Stamped", "Stamp",
+            "used_by", "Stamped", "Stamp",
             "'Stamp' on (extension methods) has 2 matching overloads; specify parameter_count or parameter_types " +
             $"to disambiguate: {Names}.StampExtensions.Stamp(Stamped), {Names}.StampExtensions.Stamp(Stamped, string)."
         },

@@ -130,7 +130,10 @@ public sealed class ZeroRankTests : IClassFixture<ILensServerFixture>
                 ["member_name"] = "Fill",
                 ["kind"] = "used_by",
             };
-            Assert.Equal("1 user of ZeroRank.Grid.Fill(?):\nZeroRank.User.Use()", await CallToolText("analyze", arguments));
+            Assert.Equal(
+                "1 user of ZeroRank.Grid.Fill(?):\nZeroRank.User.Use()\n" +
+                RouteLines.NotChecked("Fill", "ILens could not load ZeroRankLib, Version=1.0.0.0"),
+                await CallToolText("analyze", arguments));
             foreach (var count in new[] { 0, 1 })
                 Assert.Equal(
                     $"Error: ArgumentException: No overload of 'Fill' on ZeroRank.Grid matches {count} parameter(s). " +

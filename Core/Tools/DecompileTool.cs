@@ -10,11 +10,17 @@ namespace ILens.Tools;
 [McpServerToolType]
 public static class DecompileTool
 {
+    /// <summary>
+    /// How many characters the code of several overloads may have together, comments included, to
+    /// be the answer for a name they share.
+    /// </summary>
+    private const int OverloadsLimit = 6000;
+
     [McpServerTool(Name = "decompile", ReadOnly = true),
-     Description("Decompile a type, or one of its members, to C#. Omit member_name for the whole type. " +
+     Description("Decompile a type or one of its members to C#. Omit member_name for the whole type. " +
         "A member's code opens with a comment naming it, with the return type of a method and, when " +
         "the member is not declared on the type asked about, where it comes from. A property or event " +
-        "comes with its accessors, and a field with the initializer the constructors assign it.")]
+        "comes with its accessors, and a field with the initializer the constructors assign it. Short overloads come together.")]
     public static string Decompile(
         AssemblyHostRegistry registry,
         [Description(ParameterDescriptions.Assembly)] string assembly,
@@ -36,6 +42,56 @@ public static class DecompileTool
         // and a reference assembly's declarations are not the library's.
         if (host.IsReferenceAssembly)
             throw AssemblyHost.ReferenceAssemblyError("there is no code to decompile", AssemblyHost.AskForCodeElsewhere);
+        try
+        {
+            return Answer(host, type_name, member_name, hint);
+        }
+        catch (SymbolResolver.OverloadsException several)
+        {
+            if (Overloads(host, type_name, member_name, hint, several.Candidates) is { } all)
+                return all;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The code of every method of <paramref name="candidates"/>, the several that the name and
+    /// the hint leave, each as it is shown alone, after a line with their count. Null where the
+    /// error that asks to choose one stands: where their code is longer than
+    /// <see cref="OverloadsLimit"/>, where a declaration cannot be read, and where, without a hint,
+    /// their type has another kind of member of the name as well, which the answer would leave
+    /// out: C# allows none, but an assembly whose names were changed can hold one.
+    /// </summary>
+    /// <remarks>
+    /// Agents that got the error called again for one or more of the overloads in 101 of 120
+    /// cases counted over two days. A second call reads the caller's whole context again, while
+    /// an overload's code had a median of 799 characters.
+    /// </remarks>
+    private static string Overloads(AssemblyHost host, string typeName, string memberName,
+        SymbolResolver.MethodHint hint, IReadOnlyList<IMethod> candidates)
+    {
+        var declaring = candidates[0].DeclaringTypeDefinition;
+        if (candidates.Any(Decoding.DeclarationUnreadable)
+            || !hint.IsGiven && declaring.Properties.Concat<IMember>(declaring.Fields).Concat(declaring.Events)
+                .Any(member => member.Name == candidates[0].Name))
+            return null;
+
+        var text = new StringBuilder($"// {candidates.Count} matching overloads:\n");
+        foreach (var candidate in candidates)
+        {
+            var code = Answer(host, typeName, memberName, hint with { Pick = candidate });
+            text.Append(code);
+            if (!code.EndsWith('\n'))
+                text.Append('\n');
+            if (text.Length > OverloadsLimit)
+                return null;
+        }
+        return text.ToString();
+    }
+
+    /// <summary>The answer for one type or member; several methods the name and the hint leave are an error.</summary>
+    private static string Answer(AssemblyHost host, string type_name, string member_name, SymbolResolver.MethodHint hint)
+    {
         var resolver = host.Resolver;
 
         // An array has no code of its own, but an extension method this assembly declares for it
@@ -54,7 +110,7 @@ public static class DecompileTool
                 // neither class, and a question through the class by name would not find it.
                 if (resolver.UnnamedOwnerOrigin(owner) is { } ownerOrigin)
                     throw new ArgumentException($"{owner} is not defined in this assembly; it comes from {ownerOrigin}.");
-                return Decompile(registry, assembly, owner, member_name, parameter_count, parameter_types, return_type);
+                return Answer(host, owner, member_name, hint);
             }
             throw resolver.ArrayMemberNotFound(array, member_name, hint);
         }
@@ -79,7 +135,7 @@ public static class DecompileTool
         {
             if (hint.IsGiven)
                 throw new ArgumentException(
-                    $"{nameof(parameter_count)}, {nameof(parameter_types)} and {nameof(return_type)} select a " +
+                    $"{ParameterNames.ParameterCount}, {ParameterNames.ParameterTypes} and {ParameterNames.ReturnType} select a " +
                     $"method overload, so they need {nameof(member_name)}.");
             // A top-level type comes with its namespace, and a nested type alone, under a comment
             // that names it, as one names a member; so does a top-level type the decompiler

@@ -2,5 +2,6 @@ Build/*
 !Build/doc/
 Build/doc/*
 !Build/doc/guide.html
+!Build/doc/reference.html
 .vs/
 manifests/

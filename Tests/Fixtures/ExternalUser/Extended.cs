@@ -23,6 +23,18 @@ namespace ExternalUser.Extended
         public static int Measure(this IVessel vessel) => vessel.Volume;
     }
 
+    // Extension methods named like a member of the class they extend: Volume like Kettle's
+    // property, which this assembly reads, Chill like Thermos's method, which it does not call, and
+    // Shake like two methods of Thermos, of which it calls the one that takes a string.
+    public static class KettleGauges
+    {
+        public static int Volume(this Kettle kettle, int cups) => cups;
+
+        public static void Chill(this Thermos thermos, string drink) { }
+
+        public static void Shake(this Thermos thermos, bool hard) => thermos.Shake("slow");
+    }
+
     // Brew calls each extension method. C# binds it where Kettle's member of the name takes
     // other arguments, cannot be called, is static or cannot be reached from this assembly.
     // Serve and Restart call Kettle's own Pour and Reset.
@@ -42,6 +54,26 @@ namespace ExternalUser.Extended
         public void Serve(Kettle kettle) => kettle.Pour(2);
 
         public void Restart() => Kettle.Reset();
+    }
+
+    // Calls one overload of Seal on each class of ExternalLib that declares some, two of the three
+    // of Flask's Fill, one of its ToString, and one of PocketFlask's two constructors.
+    public class Bottler
+    {
+        public void Close(Flask flask) => flask.Seal("tight");
+
+        public void Pack() => new PocketFlask().Seal(2);
+
+        public void Pour(Flask flask)
+        {
+            flask.Fill(1.5);
+            flask.Fill("tea", 2);
+        }
+
+        public string Name(Flask flask) => flask.ToString("ml");
+
+        // Names object's ToString(), which Flask overrides.
+        public string Describe(Flask flask) => flask.ToString();
     }
 
     // Extension methods whose receiver is a type parameter, for the tests on finding one through a

@@ -231,6 +231,13 @@ public sealed class SymbolResolver
         /// <summary>No hint: every method of the name is a candidate.</summary>
         public static MethodHint None { get; } = new(null, null, null);
 
+        /// <summary>
+        /// The one of an <see cref="OverloadsException"/>'s candidates to answer for, or null. The
+        /// lookup that gave the error runs again as it did, so <see cref="IsGiven"/> does not count
+        /// it, and it picks only where the lookup is left with several.
+        /// </summary>
+        public IMethod Pick { get; init; }
+
         /// <summary>True when the hint holds anything to select by.</summary>
         public bool IsGiven => ParameterCount.HasValue || ParameterTypes != null || !string.IsNullOrEmpty(ReturnType);
 
@@ -1206,7 +1213,7 @@ public sealed class SymbolResolver
         RequireOneDeclaringInterface(type, memberName, hint);
 
         // A method-overload hint means the caller is asking for a method specifically.
-        if (hint.IsGiven)
+        if (hint.IsGiven || hint.Pick is not null)
         {
             var hinted = TryFindMethod(type, memberName, hint, includeExplicit: true, explainAbsence: false)
                 ?? TryFindMethod(type, memberName, hint, includeExplicit: true, unreachable: true)
@@ -1288,10 +1295,20 @@ public sealed class SymbolResolver
         {
             var found = new List<(ISymbol Symbol, MemberOrigin Origin, SymbolCategory Category)>();
 
-            var method = TryFindMethod(type, memberName, MethodHint.None, includeExplicit, explainAbsence: false,
-                includeExtensions: false, unreachable);
-            if (method.HasValue)
-                found.Add((method.Value.Method, method.Value.Origin, SymbolCategory.Method));
+            // Several methods are an error only where no more derived class has the name for a
+            // member of another kind, which hides them all.
+            OverloadsException several = null;
+            try
+            {
+                var method = TryFindMethod(type, memberName, MethodHint.None, includeExplicit, explainAbsence: false,
+                    includeExtensions: false, unreachable);
+                if (method.HasValue)
+                    found.Add((method.Value.Method, method.Value.Origin, SymbolCategory.Method));
+            }
+            catch (OverloadsException overloads)
+            {
+                several = overloads;
+            }
 
             var prop = TryFindProperty(type, memberName, includeExplicit, unreachable);
             if (prop.HasValue)
@@ -1304,6 +1321,16 @@ public sealed class SymbolResolver
             var evt = TryFindEvent(type, memberName, includeExplicit, unreachable);
             if (evt.HasValue)
                 found.Add((evt.Value.Event, evt.Value.Origin, SymbolCategory.Event));
+
+            if (several is not null)
+            {
+                var declaring = several.Candidates[0].DeclaringTypeDefinition.ReflectionName;
+                var above = Levels(type).TakeWhile(level => level.Level.ReflectionName != declaring)
+                    .Select(level => level.Origin).ToList();
+                found.RemoveAll(match => !above.Contains(match.Origin));
+                if (found.Count == 0)
+                    throw several;
+            }
 
             // An extension method lies past every level, as C# tries one only when no member
             // answers, so it is looked for only then. Looked for beside the members, several of
@@ -1879,7 +1906,8 @@ public sealed class SymbolResolver
     /// place, stands. The name is read as that lookup reads it
     /// (<see cref="ExtensionCandidates"/>): brackets after it select by type parameters, and a
     /// hint is held against the generic methods as well where the name without brackets leaves
-    /// them out.
+    /// them out. Where a base type was not read, which may declare a method the hint fits, the
+    /// error says so.
     /// </summary>
     public ArgumentException NoOverloadThrough(ExternalTypeName type, string memberName, MethodHint hint)
     {
@@ -1887,15 +1915,7 @@ public sealed class SymbolResolver
             || (type.Origin ?? type.Forward) is null
             || LookThrough(type, memberName, hint, withoutExtensions: true) is not { Definition: not null } through)
             return null;
-        // A constructor is looked for on the type alone (LevelsFor): a class does not inherit its
-        // base class's.
-        var methods = through.Members.HintedMethods
-            .Where(method => through.LookedFor is not (".ctor" or ".cctor")
-                || method.DeclaringTypeDefinition?.Equals(through.Definition) == true)
-            .ToList();
-        var (name, fits, leavesOutGeneric) = ByTypeParameters(methods, through.Named, through.LookedFor);
-        Func<IMethod, bool> keeps = leavesOutGeneric ? _ => true : fits;
-        var own = methods.Where(method => method.Name == name && keeps(method)).ToList();
+        var (own, name, keeps) = OwnOverloads(through);
         if (own.Any(method => through.Members.Fits(method, hint, false)))
             return null;
         var candidates = own.Concat(through.Named(name).Where(keeps)).ToList();
@@ -1903,8 +1923,100 @@ public sealed class SymbolResolver
             ? null
             : new ArgumentException(
                 $"No overload of '{memberName}' through {type.Display} matches {hint.Describe()}. " +
-                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}.{_leftOut}");
+                $"Available: {ReferenceFormatter.FormatMethodList(candidates)}{UnreadClause(UnreadBaseOf(through))}.{_leftOut}");
     }
+
+    /// <summary>
+    /// The methods of <paramref name="memberName"/> that <paramref name="type"/>, a type of another
+    /// assembly, and its base types have, <paramref name="hint"/> fits and code of this assembly
+    /// can name, whether or not it does, read as <see cref="NoOverloadThrough"/> reads them. Where
+    /// none of those read fits, <paramref name="notChecked"/> is the line that names what was not
+    /// read, the type's own library or a base type, which may hold one, or null where everything
+    /// was read, so that no such method exists. The line says that a use of one a base type
+    /// declares was not looked for, since code names that type for it.
+    /// </summary>
+    public IReadOnlyList<IMethod> OverloadsFitting(ExternalTypeName type, string memberName, MethodHint hint,
+        out string notChecked)
+    {
+        notChecked = null;
+        var through = LookThrough(type, memberName, hint, withoutExtensions: true);
+        if (through.Definition is null)
+        {
+            var reason = UnreadLibrary.Reason(
+                [(type.Display, type.LookupNames.Count > 0 ? _unreadLibrariesOf(type.LookupNames[0]) : [])]);
+            notChecked = through.LooksForConstructor
+                ? $"Not checked: whether {type.Display} has such an overload; {reason}"
+                : NotCheckedOverload($"{type.Display} or its base types", reason);
+            return [];
+        }
+        var fitting = OwnOverloads(through).Own.Where(method => through.Members.Fits(method, hint, false)).ToList();
+        if (fitting.Count == 0 && UnreadBaseOf(through) is { } unread)
+            notChecked = NotCheckedOverload(unread.OrBaseTypes, unread.Reason);
+        return fitting;
+
+        static string NotCheckedOverload(string types, string reason) =>
+            $"Not checked: whether {types} have such an overload, and whether code uses it through a base type; {reason}";
+    }
+
+    /// <summary>
+    /// The methods a hint through a type another assembly defines is held against, those of the
+    /// type and its base types; the name they bear, without type parameters in brackets; and
+    /// which methods of that name the lookup keeps by their type parameters.
+    /// </summary>
+    private static (List<IMethod> Own, string Name, Func<IMethod, bool> Keeps) OwnOverloads(Through through)
+    {
+        // A constructor is looked for on the type alone (LevelsFor): a class does not inherit its
+        // base class's.
+        var methods = through.Members.HintedMethods
+            .Where(method => !through.LooksForConstructor
+                || method.DeclaringTypeDefinition?.Equals(through.Definition) == true)
+            .ToList();
+        var (name, fits, leavesOutGeneric) = ByTypeParameters(methods, through.Named, through.LookedFor);
+        Func<IMethod, bool> keeps = leavesOutGeneric ? _ => true : fits;
+        return (methods.Where(method => method.Name == name && keeps(method)).ToList(), name, keeps);
+    }
+
+    /// <summary>
+    /// The base type of a type read from another assembly's library that could not be read and may
+    /// declare the method looked for, for an interface all such base interfaces as one; null where
+    /// there is none, and for a constructor, which is looked for on the type alone.
+    /// </summary>
+    private UnreadBase UnreadBaseOf(Through through) =>
+        through.LooksForConstructor ? null
+        : through.Definition.Kind == TypeKind.Interface
+            ? UnreadBase.Join(TypeWalker.WalkBaseInterfaces(through.Definition).Unread)
+            : BasesOf(through.Definition).Unread;
+
+    /// <summary>
+    /// The extension methods of this assembly that <paramref name="memberName"/> names for
+    /// <paramref name="type"/>, a type the assembly only references or forwards, whether or not
+    /// <paramref name="hint"/> fits them: what an answer to a hint that fits no method lists
+    /// beside the type's own, read as <see cref="NoOverloadThrough"/> reads them. None without a
+    /// hint, and none where a method of the type fits it, which is what the hint means, whether or
+    /// not this assembly references it. Where the type's library was not read, those whose receiver
+    /// is the type itself, or a type parameter every type meets, as
+    /// <see cref="FindExtensionThrough"/> finds them.
+    /// </summary>
+    public IReadOnlyList<IMethod> ExtensionsNamed(ExternalTypeName type, string memberName, MethodHint hint)
+    {
+        if (hint is not { IsGiven: true } || LookThrough(type, memberName, hint) is not { } through)
+            return [];
+        var (name, fits, leavesOutGeneric) =
+            ByTypeParameters([.. through.Members.HintedMethods], through.Named, through.LookedFor);
+        Func<IMethod, bool> keeps = leavesOutGeneric ? _ => true : fits;
+        return through.Members.HintedMethods.Any(method =>
+                method.Name == name && keeps(method) && through.Members.Fits(method, hint, false))
+            ? []
+            : [.. through.Named(name).Where(keeps)];
+    }
+
+    /// <summary>
+    /// The line that says which base types of <paramref name="type"/>, a type of another assembly,
+    /// could not be read, where a member <paramref name="memberName"/> would come first; null where
+    /// they were all read, and where the type's own library was not.
+    /// </summary>
+    public string BasesNotRead(ExternalTypeName type, string memberName) =>
+        _readExternalType(type.LookupNames) is { } definition ? NotReadThrough(definition, memberName) : null;
 
     /// <summary>
     /// True where a reference row of this assembly names a type of exactly <paramref name="name"/>,
@@ -1946,42 +2058,117 @@ public sealed class SymbolResolver
             return null;
         RequireOneDeclaringInterface(definition, memberName, hint);
 
+        if (LevelsNamed(definition, memberName, hint).FirstOrDefault() is not { Members: { } here } nearest
+            || nearest.Level == definition)
+            return null;
+        var slots = here.Select(member => SlotDeclarationOf(member).DeclaringTypeDefinition).Distinct().ToList();
+        if (slots.Count > 1 && here.All(member => member is IMethod))
+            DisambiguateMethod([.. here.Cast<IMethod>()], type.Display, memberName, hint, nearest.Exact);
+        if (slots is not [{ } declaring])
+            return null;
+        if (!References(declaring.FullTypeName))
+            return null;
+        return TryResolveExternal(declaring.FullTypeName.ReflectionName)
+            ?? new ExternalTypeName(ReferenceFormatter.FormatTypeName(declaring),
+                candidate => candidate.ReflectionName == declaring.FullTypeName.ReflectionName,
+                [declaring.FullTypeName], Origin: null);
+    }
+
+    /// <summary>
+    /// The members <paramref name="memberName"/> means on <paramref name="type"/>, a type of
+    /// another assembly, whether or not this assembly references them, as the decompiler's type
+    /// system holds them: those of the nearest level that declares the name, as
+    /// <see cref="DeclaringBaseThrough"/> finds it, and the nearest level's explicit implementations
+    /// of an interface member of the name, where a hint fits no other. A method name without a hint
+    /// means the overloads the type inherits from the levels above as well, such as Stream's
+    /// Dispose() beside FileStream's Dispose(bool). Empty where there is none and where the type's
+    /// library was not read. <paramref name="notChecked"/> is the line that names what was not read
+    /// and may declare a member that is meant, the type's library or a base type; null where
+    /// everything was read, where the nearest member hides what a base type has, and for a
+    /// constructor, which nothing else reaches.
+    /// </summary>
+    public IReadOnlyList<IMember> MembersThrough(ExternalTypeName type, string memberName, MethodHint hint,
+        out string notChecked)
+    {
+        notChecked = null;
+        hint ??= MethodHint.None;
+        var isConstructor = memberName is ".ctor" or ".cctor" || memberName == type.LookupNames[0].Name;
+        if (_readExternalType(type.LookupNames) is not { } definition)
+        {
+            if (!isConstructor)
+                notChecked = RouteNotChecked(type, memberName);
+            return [];
+        }
+        var levels = LevelsNamed(definition, memberName, hint).ToList();
+        IReadOnlyList<IMember> named = levels.Count == 0 ? [] : levels[0].Members;
+        if (named.Count > 0 && (hint.IsGiven || named.Any(member => member is not IMethod)))
+            return named;
+        // An overload of System.Object's that is static, such as Equals(object, object), is one
+        // no caller of an instance method of the name means.
+        if (named.Count > 0)
+            named = WithoutHidden([.. levels.SelectMany(level => level.Members).OfType<IMethod>()
+                .Where(method => !method.IsStatic || method.DeclaringTypeDefinition?.KnownTypeCode != KnownTypeCode.Object)]);
+
+        var (bare, typeParameters) = ReadTypeArgumentCount(memberName);
+        var explicitly = LevelsFor(definition, memberName)
+            .Select(level => MethodsAndAccessors(level.Level)
+                .Where(method => !hint.IsGiven || hint.Fits(method, exact: false))
+                .Concat<IMember>(hint.IsGiven ? [] : level.Level.Properties.Concat<IMember>(level.Level.Events))
+                .Where(member => (member.IsExplicitInterfaceImplementation && member.Name == memberName)
+                    || (ImplementsExplicitly(member, bare)
+                        && (typeParameters is null || (member as IMethod)?.TypeParameters.Count == typeParameters)))
+                .ToList())
+            .FirstOrDefault(members => members.Count > 0) ?? [];
+        var unread = definition.Kind == TypeKind.Interface
+            ? UnreadBase.Join(TypeWalker.WalkBaseInterfaces(definition).Unread)
+            : BasesOf(definition).Unread;
+        if (unread is not null && !isConstructor)
+            notChecked = $"Not checked: whether {unread.OrBaseTypes} declare {memberName}, which code would name there; {unread.Reason}";
+        return [.. named, .. explicitly];
+    }
+
+    /// <summary>
+    /// The line an answer about <paramref name="memberName"/> of <paramref name="type"/>, a type of
+    /// another assembly that was not read, ends with: its library alone shows which member of a
+    /// base type or an interface code calls in the member's place.
+    /// </summary>
+    public string RouteNotChecked(ExternalTypeName type, string memberName) =>
+        $"Not checked: whether code reaches {memberName} through a base type or an interface; " +
+        UnreadLibrary.Reason([(type.Display, _unreadLibrariesOf(type.LookupNames[0]))]);
+
+    /// <summary>
+    /// <paramref name="methods"/>, the nearest level's first, without each one a method before it
+    /// overrides or hides (<see cref="Overriding.HidesOrOverrides"/>).
+    /// </summary>
+    public static IReadOnlyList<IMethod> WithoutHidden(IReadOnlyList<IMethod> methods) =>
+        [.. methods.Where((method, index) => !methods.Take(index).Any(nearer => Overriding.HidesOrOverrides(nearer, method)))];
+
+    /// <summary>
+    /// The levels of a lookup through <paramref name="definition"/>, a type of another assembly
+    /// read from its library, that have members of <paramref name="memberName"/> code of this
+    /// assembly can name, the nearest first, with those members and whether a hint fits them
+    /// exactly. The type itself comes first where the hint fits a member of it even loosely, and
+    /// among its base types one the hint fits exactly before one it fits loosely.
+    /// </summary>
+    private IEnumerable<(ITypeDefinition Level, List<IMember> Members, bool Exact)> LevelsNamed(
+        ITypeDefinition definition, string memberName, MethodHint hint)
+    {
         var module = _decompilerTypeSystem().MainModule;
         var lookup = new MemberLookup(currentTypeDefinition: null, module, isInEnumMemberInitializer: false);
         var (bare, fits, leavesOutGeneric) = ByTypeParameters(definition, memberName, unreachable: true);
         // A hint none of the methods without type parameters fits is held against the generic ones
         // as well, as TryFindMethod holds it.
         Func<IMethod, bool>[] keepsInOrder = hint.IsGiven && leavesOutGeneric ? [fits, _ => true] : [fits];
-        if (keepsInOrder.Any(keeps => Named(definition, exact: false, keeps).Count > 0))
-            return null;
-
         bool[] fitsInOrder = hint.HasPatterns ? [true, false] : [false];
-        foreach (var exact in fitsInOrder)
-        {
-            foreach (var keeps in keepsInOrder)
-            {
-                // The first level is the type itself, whose members came first above.
-                foreach (var (level, _) in LevelsFor(definition, bare).Skip(1))
-                {
-                    var here = Named(level, exact, keeps);
-                    if (here.Count == 0)
-                        continue;
+        return On([definition]).Concat(On(LevelsFor(definition, bare).Skip(1).Select(level => level.Level)));
 
-                    var slots = here.Select(member => SlotDeclarationOf(member).DeclaringTypeDefinition).Distinct().ToList();
-                    if (slots.Count > 1 && here.All(member => member is IMethod))
-                        DisambiguateMethod([.. here.Cast<IMethod>()], type.Display, memberName, hint, exact);
-                    if (slots is not [{ } declaring])
-                        return null;
-                    if (!References(declaring.FullTypeName))
-                        return null;
-                    return TryResolveExternal(declaring.FullTypeName.ReflectionName)
-                        ?? new ExternalTypeName(ReferenceFormatter.FormatTypeName(declaring),
-                            candidate => candidate.ReflectionName == declaring.FullTypeName.ReflectionName,
-                            [declaring.FullTypeName], Origin: null);
-                }
-            }
-        }
-        return null;
+        IEnumerable<(ITypeDefinition, List<IMember>, bool)> On(IEnumerable<ITypeDefinition> levels) =>
+            from exact in fitsInOrder
+            from keeps in keepsInOrder
+            from level in levels
+            let here = Named(level, exact, keeps)
+            where here.Count > 0
+            select (level, here, exact);
 
         // The members of the name on a level that code of this assembly can name, of the methods
         // those `keeps` keeps and the hint fits, held exactly or loosely.
@@ -2074,7 +2261,10 @@ public sealed class SymbolResolver
     /// name to look for.
     /// </summary>
     private sealed record Through(ITypeDefinition Definition, Func<string, List<IMethod>> Named,
-        TypeMembers Members, string LookedFor);
+        TypeMembers Members, string LookedFor)
+    {
+        public bool LooksForConstructor => LookedFor is ".ctor" or ".cctor";
+    }
 
     /// <summary>
     /// What a lookup of <paramref name="memberName"/> through <paramref name="type"/> works with,
@@ -2826,15 +3016,11 @@ public sealed class SymbolResolver
         if (declaring.Count < 2)
             return;
 
-        var exact = true;
         if (hint.IsGiven)
         {
             var fitting = Fitting(exact: true);
             if (fitting.Count == 0 && hint.HasPatterns)
-            {
                 fitting = Fitting(exact: false);
-                exact = false;
-            }
             declaring = fitting;
         }
         var nearest = declaring
@@ -2845,7 +3031,8 @@ public sealed class SymbolResolver
 
         var members = nearest.SelectMany(entry => entry.Members).ToList();
         if (members.All(member => member is IMethod) && !ShareOneSignature([.. members.Cast<IMethod>()]))
-            DisambiguateMethod([.. members.Cast<IMethod>()], ReferenceFormatter.FormatTypeName(type), name, hint, exact);
+            throw new ArgumentException(
+                OverloadError([.. members.Cast<IMethod>()], ReferenceFormatter.FormatTypeName(type), name, hint));
         throw new ArgumentException(
             $"Member '{name}' on {ReferenceFormatter.FormatTypeName(type)} is ambiguous, as C# finds it: base interfaces " +
             $"that do not derive from one another declare {ReferenceFormatter.FormatList(members)}. Ask for it through the " +
@@ -3191,8 +3378,9 @@ public sealed class SymbolResolver
     /// Pick a single method from a same-name candidate set. The set is narrowed by the
     /// most specific hint the caller gave — <paramref name="parameterTypes"/> (matched
     /// per position via <see cref="TypeMatcher"/>), else <paramref name="parameterCount"/>
-    /// (by arity). If the narrowed set is not exactly one, an error lists the candidates
-    /// rather than silently returning the first.
+    /// (by arity). If the narrowed set is not exactly one, an <see cref="OverloadsException"/>
+    /// lists the candidates rather than silently returning the first, unless the hint's
+    /// <see cref="MethodHint.Pick"/> names one of them.
     /// </summary>
     /// <remarks>
     /// A hint is a filter that must be satisfied, not a tie-breaker consulted only when
@@ -3217,14 +3405,29 @@ public sealed class SymbolResolver
         // hinted callers pre-check for at least one match before delegating here. A hint that
         // matches nothing is handled upstream by TryFindMethod's cross-chain error, which can
         // name the whole inheritance chain rather than just this one level's candidates.
+        return candidates.FirstOrDefault(method => method.MetadataToken == hint.Pick?.MetadataToken)
+            ?? throw new OverloadsException(OverloadError(candidates, context, methodName, hint), candidates);
+    }
+
+    /// <summary>
+    /// The error that a name and its hint leave several methods. It carries them for decompile,
+    /// which answers with the code of all of them where that is short.
+    /// </summary>
+    public sealed class OverloadsException(string message, IReadOnlyList<IMethod> candidates) : ArgumentException(message)
+    {
+        public IReadOnlyList<IMethod> Candidates { get; } = candidates;
+    }
+
+    /// <summary>The text of the error that <paramref name="candidates"/> all satisfy the request.</summary>
+    private static string OverloadError(List<IMethod> candidates, string context, string methodName, MethodHint hint)
+    {
         var described = candidates
             .Select(m => (ReferenceFormatter.FormatTypeArguments(m),
                 string.Join(", ", m.Parameters.Select(p => ReferenceFormatter.FormatParameterType(p, full: true))),
                 ReferenceFormatter.FormatReturnType(m, full: true)))
             .ToList();
-        throw new ArgumentException(
-            $"'{methodName}' on {context} has {candidates.Count} matching overloads; " +
-            $"{OverloadAdvice(described, hint)}: {ReferenceFormatter.FormatMethodList(candidates)}.");
+        return $"'{methodName}' on {context} has {candidates.Count} matching overloads; " +
+            $"{OverloadAdvice(described, hint)}: {ReferenceFormatter.FormatMethodList(candidates)}.";
     }
 
     /// <summary>

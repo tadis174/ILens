@@ -1032,11 +1032,14 @@ public static class AnalyzeTool
     /// <summary>
     /// The line an answer about a member nothing references ends with when no assembly ILens
     /// found defines the type. A constant leaves no reference either, so without the assembly
-    /// that declares it, the empty answer does not show that nothing uses the member.
+    /// that declares it, the empty answer does not show that nothing uses the member. Where the
+    /// assembly names the type (<paramref name="namesType"/>), its code can also call a member of
+    /// a base type or an interface in the member's place, which that assembly alone would show.
     /// </summary>
-    private static string ConstantNotRuledOut(SymbolResolver.ExternalTypeName type, string member_name) =>
+    private static string ConstantNotRuledOut(SymbolResolver.ExternalTypeName type, string member_name, bool namesType) =>
         $"ILens cannot tell whether {member_name} is a constant, whose value the compiler copies into each " +
-        $"use: no assembly it found defines {type.Display}" +
+        $"use{(namesType ? ", or whether code reaches it through a base type or an interface" : "")}: " +
+        $"no assembly it found defines {type.Display}" +
         (type.Origin is null ? "." : $", which comes from {type.Origin}.");
 
     /// <summary>
@@ -1050,11 +1053,13 @@ public static class AnalyzeTool
     /// <summary>
     /// <see cref="Analyze"/> for a type the assembly does not define, answered from the
     /// assembly's own references to it by <see cref="TypeUsageScanner"/>. A question those
-    /// references cannot answer is an error saying why.
+    /// references cannot answer is an error saying why. <paramref name="through"/> is the type the
+    /// caller asked about where <paramref name="type"/> is the base type that declares its member.
     /// </summary>
     private static string AnalyzeExternal(AssemblyHost host, SymbolResolver.ExternalTypeName type,
         AnalysisKind kind, string member_name, SymbolResolver.MethodHint hint, string parameter_name,
-        bool non_default_only, bool include_compiler_generated, int limit)
+        bool non_default_only, bool include_compiler_generated, int limit,
+        SymbolResolver.ExternalTypeName through = null)
     {
         if (string.IsNullOrEmpty(member_name))
         {
@@ -1103,14 +1108,20 @@ public static class AnalyzeTool
                 "assembly does not define: an override or implementation here leaves no reference to " +
                 "the member it overrides or implements.");
 
-        var (display, answer, fieldAnswer, missing, undecidedSets, notInherited, named, namesType) = host.ScanReferences<
+        // Only a kind a method can take is answered by an extension method.
+        var extensions = AnalysisDispatch.AppliesTo(kind).Contains(SymbolCategory.Method)
+            ? host.Resolver.ExtensionsNamed(type, member_name, hint)
+            : [];
+        // The member found, whose routes the answer names.
+        ReferencedMemberGroup group = null;
+        var (display, answer, fieldAnswer, missing, undecidedSets, notInherited, named, namesType, notFitting) = host.ScanReferences<
             (string, IReadOnlyList<ISymbol>, IReadOnlyList<FieldAccessScanner.Access>, string,
-            IReadOnlyList<AttributeCarriers.Undecided>, string, IMethod, bool)>(type, scan =>
+            IReadOnlyList<AttributeCarriers.Undecided>, string, IMethod, bool, OverloadsNotFitting)>(type, scan =>
         {
             var members = scan.ReferencedMembers();
             var setByName = scan.MembersSetByName();
             var member = ResolveReferencedMember(members, setByName,
-                type.Display, type.LookupNames[0].Name, member_name, hint);
+                type.Display, type.LookupNames[0].Name, member_name, hint, extensions);
             // An attribute sets a field or a property, the latter through its setter, so only a
             // question about who writes or uses one of them is about attributes.
             var asksWhoSets = kind is AnalysisKind.AssignedBy or AnalysisKind.UsedBy;
@@ -1122,10 +1133,15 @@ public static class AnalyzeTool
                 return ($"{type.Display}.{member_name}", null, null,
                     DescribeMissingMember(host.Resolver, namesType || scan.IsCompilerStored, members, setByName, type, member_name), [],
                     asksWhoSets ? NotCheckedInherited(scan, type, member_name, SetterPropertyOf(member_name)) : null,
-                    null, namesType);
+                    null, namesType, null);
             }
 
             ValidateKind(kind, member.Category);
+            if (member.NotFitting is not null)
+                return (member.Display, null, null, null, [],
+                    asksWhoSets ? NotCheckedInherited(scan, type, SetterPropertyOf(member_name)) : null,
+                    null, true, member.NotFitting);
+            group = member;
             IReadOnlyList<ISymbol> carriers = [];
             IReadOnlyList<AttributeCarriers.Undecided> open = [];
             if (asksWhoSets && member.SetByName is { } named)
@@ -1138,12 +1154,12 @@ public static class AnalyzeTool
                 return (member.Display, null,
                     [.. scan.AccessesOf(member.Parts, AccessKindOf(kind).Value),
                      .. carriers.Select(carrier => new FieldAccessScanner.Access(carrier, null))],
-                    null, open, notRead, null, true);
+                    null, open, notRead, null, true, null);
             // The header names the method as the record of calls reads its rows (CallRows), a
             // setter only attributes use by none.
             if (member.Category == SymbolCategory.Method)
                 return (member.Display, [.. scan.CallersOf(member.Parts), .. scan.CarriersOf(member.Parts), .. carriers],
-                    null, null, open, notRead, member.Parts.FirstOrDefault()?.Called, true);
+                    null, null, open, notRead, member.Parts.FirstOrDefault()?.Called, true, null);
 
             // A property or event is used through its accessors, as for a type the assembly
             // defines; only the accessors this assembly references can be asked about.
@@ -1154,22 +1170,27 @@ public static class AnalyzeTool
                 _ => member.Parts,
             };
             var via = accessors.Count == 0 ? "" : $" (via {string.Join(", ", accessors.Select(a => a.Name).Distinct())})";
-            return (member.Display + via, [.. scan.CallersOf(accessors), .. carriers], null, null, open, notRead, null, true);
+            return (member.Display + via, [.. scan.CallersOf(accessors), .. carriers], null, null, open, notRead, null, true, null);
         });
         var trailing = notInherited is null ? "" : "\n" + notInherited;
 
-        if (missing is not null)
+        if (missing is not null || notFitting is not null)
         {
             // A member the type inherits is named in the code by the base type that declares it,
             // as C# compiles a use of it, so it is answered through that type, where the assembly
             // names the type asked about: where it does not, none of its code uses the type, as
             // the answer says.
             if (namesType && host.Resolver.DeclaringBaseThrough(type, member_name, hint) is { } declaring)
-                return AnalyzeExternal(host, declaring, kind, member_name, hint, null, false, include_compiler_generated, limit);
+                return AnalyzeExternal(host, declaring, kind, member_name, hint, null, false, include_compiler_generated, limit,
+                    through ?? type);
+            if (notFitting is not null)
+                return UnusedOverload(host, kind, type, through ?? type, member_name, hint, notFitting, extensions) + trailing;
 
             // A hint names a method, which is never a constant.
             if (hint.IsGiven)
-                return FormatEmptyAnswer(kind, display, missing) + trailing;
+                return FormatEmptyAnswer(kind, display,
+                    missing + ExtensionsNotFitting(host, type, member_name, hint, extensions) +
+                    RoutesOfMissing(host, kind, type, through ?? type, member_name, hint, namesType, extensions)) + trailing;
 
             // A constant leaves no reference to find, so whether the member is one is read from
             // the assembly that declares the type.
@@ -1180,7 +1201,9 @@ public static class AnalyzeTool
                 throw ConstantError(kind, declared, declared.ParentModule.AssemblyName);
             }
             return FormatEmptyAnswer(kind, display,
-                typeFound ? missing : missing + "\n" + ConstantNotRuledOut(type, member_name)) + trailing;
+                missing + (typeFound
+                    ? RoutesOfMissing(host, kind, type, through ?? type, member_name, hint, namesType, extensions)
+                    : "\n" + ConstantNotRuledOut(type, member_name, namesType))) + trailing;
         }
 
         var listed = fieldAnswer?.Select(access => access.Symbol).ToList() ?? answer;
@@ -1194,6 +1217,7 @@ public static class AnalyzeTool
              .. fieldListings is null ? [] : MarkedMethods(fieldListings, include_compiler_generated)];
         if (NotCheckedKeywords(host, withKeywords, includeCompilerGenerated: true) is { } keywords)
             trailing = "\n" + keywords + trailing;
+        trailing = RoutesOf(host, kind, type, through ?? type, member_name, hint, group) + trailing;
         return (fieldListings is not null
             ? FormatAnswer(kind, display, fieldListings, include_compiler_generated, limit)
             : FormatExternalAnswer(host, kind, display, answer, include_compiler_generated, limit)) + trailing;
@@ -1207,10 +1231,14 @@ public static class AnalyzeTool
     /// error where that assembly was not read.
     /// </summary>
     private static string ExternalCallSites(AssemblyHost host, SymbolResolver.ExternalTypeName type,
-        string member_name, SymbolResolver.MethodHint hint, string parameter_name, bool non_default_only, int limit)
+        string member_name, SymbolResolver.MethodHint hint, string parameter_name, bool non_default_only, int limit,
+        SymbolResolver.ExternalTypeName through = null)
     {
         CallSiteReport.RequireParameterName(parameter_name, non_default_only);
-        var (overloads, namesakes, missing, namesType, setterUses, constructorUses) = host.ScanReferences(type, scan =>
+        var extensions = host.Resolver.ExtensionsNamed(type, member_name, hint);
+        var (overloads, namesakes, missing, namesType, setterUses, constructorUses, notFitting) = host.ScanReferences<
+            (IReadOnlyList<TypeUsageScanner.ReferencedMember>, IReadOnlyList<TypeUsageScanner.ReferencedMember>, string, bool,
+            int, IReadOnlyDictionary<TypeUsageScanner.ReferencedMember, int>, OverloadsNotFitting)>(type, scan =>
         {
             var members = scan.ReferencedMembers();
             var setByName = scan.MembersSetByName();
@@ -1221,9 +1249,12 @@ public static class AnalyzeTool
             {
                 // A hint selects one overload, and a name no method bears is another kind of
                 // member or none, as for any other question about a member.
-                var group = ResolveReferencedMember(members, setByName, type.Display, simpleName, member_name, hint);
+                var group = ResolveReferencedMember(members, setByName, type.Display, simpleName, member_name, hint,
+                    extensions);
                 if (group is not null)
                     ValidateKind(AnalysisKind.CallSites, group.Category);
+                if (group?.NotFitting is not null)
+                    return ([], [], null, true, 0, null, group.NotFitting);
                 methods = group?.Parts ?? [];
             }
             // An attribute that sets a property by name calls its setter without any call, also
@@ -1237,7 +1268,7 @@ public static class AnalyzeTool
                 var named = members.Count > 0 || setByName.Count > 0 || scan.IsNamed;
                 return ([], [], DescribeMissingMember(host.Resolver, named || scan.IsCompilerStored, members, setByName,
                     type, member_name), named,
-                    0, (IReadOnlyDictionary<TypeUsageScanner.ReferencedMember, int>)null);
+                    0, null, null);
             }
             // The members a method's name in the header is told apart from: every method of its
             // name the assembly references, before a hint selects one.
@@ -1246,18 +1277,25 @@ public static class AnalyzeTool
                 : members.Where(m => !m.IsField && m.Name == methods[0].Name).ToList();
             IReadOnlyDictionary<TypeUsageScanner.ReferencedMember, int> applied = methods.ToDictionary(method => method,
                 method => method.Name == ".ctor" ? scan.AttributeUses([method]) : 0);
-            return (methods, sameName, (string)null, true, setter, applied);
+            return (methods, sameName, null, true, setter, applied, null);
         });
 
-        if (missing is not null)
+        if (missing is not null || notFitting is not null)
         {
             // A member the type inherits is named in the code by the base type that declares it.
             if (namesType && host.Resolver.DeclaringBaseThrough(type, member_name, hint) is { } declaring)
-                return ExternalCallSites(host, declaring, member_name, hint, parameter_name, non_default_only, limit);
-            return FormatEmptyAnswer(AnalysisKind.CallSites, $"{type.Display}.{member_name}", missing);
+                return ExternalCallSites(host, declaring, member_name, hint, parameter_name, non_default_only, limit,
+                    through ?? type);
+            if (notFitting is not null)
+                return UnusedOverload(host, AnalysisKind.CallSites, type, through ?? type, member_name, hint, notFitting, extensions);
+            return FormatEmptyAnswer(AnalysisKind.CallSites, $"{type.Display}.{member_name}",
+                missing + ExtensionsNotFitting(host, type, member_name, hint, extensions) +
+                RoutesOfMissing(host, AnalysisKind.CallSites, type, through ?? type, member_name, hint, namesType, extensions));
         }
         if (overloads.Count == 0)
-            return $"No calls to {type.Display}.{member_name}\n" + CallSiteReport.NotShownAsAttribute(setterUses);
+            return $"No calls to {type.Display}.{member_name}" +
+                RoutesOfMissing(host, AnalysisKind.CallSites, type, through ?? type, member_name, hint, namesType, extensions) +
+                "\n" + CallSiteReport.NotShownAsAttribute(setterUses);
 
         if (overloads.FirstOrDefault(method => method.Called is null) is { } unread)
             throw new ArgumentException(
@@ -1295,7 +1333,8 @@ public static class AnalyzeTool
         int UsesAsAttribute(IMethod method) =>
             PartsOf(method).Sum(part => constructorUses[part]) + (method.Name == member_name ? setterUses : 0);
         var answer = CallSiteReport.Format(host, targets, type.Display, Named, parameter_name, non_default_only,
-            limit, UsesAsAttribute);
+            limit, UsesAsAttribute, host.FindExternalType((through ?? type).LookupNames),
+            NotCheckedRoute(host, type, member_name, overloads));
         // The line on keywords names only the methods the answer lists, which a parameter narrows.
         IReadOnlyList<ISymbol> listed = [.. targets.Select(target => target.Method)
             .Where(method => string.IsNullOrEmpty(parameter_name) || method.Parameters.Any(p => p.Name == parameter_name))];
@@ -1303,6 +1342,127 @@ public static class AnalyzeTool
             ? answer + "\n" + keywords
             : answer;
     }
+
+    /// <summary>
+    /// What the empty answer about a method this assembly does not reference on
+    /// <paramref name="type"/> adds where <paramref name="extensions"/>, the extension methods of
+    /// the name for the type, do not fit the hint either: a hint that leaves out the receiver, as
+    /// the call does, would otherwise read as nothing using the extension method. An error where
+    /// the libraries of the type and its base types were read, since the question then names no
+    /// method. Where one of them was not, the type may have a method the hint fits, so the empty
+    /// answer stands and names the extension methods, and a base type that was not read, whose
+    /// method the code would name there.
+    /// </summary>
+    private static string ExtensionsNotFitting(AssemblyHost host, SymbolResolver.ExternalTypeName type,
+        string member_name, SymbolResolver.MethodHint hint, IReadOnlyList<IMethod> extensions)
+    {
+        if (extensions.Count == 0)
+            return "";
+        var notRead = host.Resolver.BasesNotRead(type, member_name);
+        if (notRead is null && host.Resolver.NoOverloadThrough(type, member_name, hint) is { } noOverload)
+            throw noOverload;
+        return $"\n{NoExtensionFits(hint, extensions)}" +
+            (notRead is null ? "" : "\n" + notRead);
+    }
+
+    /// <summary>
+    /// The answer to a hint that fits none of the methods of the name the assembly references on
+    /// <paramref name="type"/>, a type of another assembly, <paramref name="notFitting"/>: nothing
+    /// here uses the overload it names, where the type or a base type of it has one. The header
+    /// names the hint, and the name with the type parameters in brackets it was asked with, since
+    /// the bare name would deny the overloads that are used; lines name the members code reaches
+    /// it through (<see cref="UsageRoutes.ForExternal"/>). An error where the libraries of the type
+    /// and its base types were read and none has such a method, since the question then names none;
+    /// where one of them was not read, a line says so. An error as well where the type's library was not read and a method
+    /// the assembly references names a type parameter, which the reference numbers and only the
+    /// library names: a hint that writes that name may mean the very method that is used.
+    /// <paramref name="through"/> is the type the question names.
+    /// </summary>
+    private static string UnusedOverload(AssemblyHost host, AnalysisKind kind, SymbolResolver.ExternalTypeName type,
+        SymbolResolver.ExternalTypeName through, string member_name, SymbolResolver.MethodHint hint, OverloadsNotFitting notFitting,
+        IReadOnlyList<IMethod> extensions)
+    {
+        // The type's own name means its constructors here, which its unread library would not show.
+        var name = notFitting.AreConstructors ? ".ctor" : member_name;
+        var fitting = host.Resolver.OverloadsFitting(type, name, hint, out var notChecked);
+        if (fitting.Count == 0 && (notChecked is null
+            || (hint.HasPatterns && notFitting.NameTypeParameters && host.FindExternalType(type.LookupNames) is null)))
+            throw notFitting.Error;
+        string[] lines =
+        [
+            $"This assembly references no such overload. It references: {notFitting.Referenced}.",
+            extensions.Count == 0 ? null : NoExtensionFits(hint, extensions),
+            .. UsageRoutes.ForExternal(host, SymbolResolver.WithoutHidden(fitting), kind, host.FindExternalType(through.LookupNames)),
+            notChecked,
+        ];
+        return FormatEmptyAnswer(kind, $"{type.Display}.{name} with {hint.Describe()}",
+            string.Join("\n", lines.Where(line => line is not null)));
+    }
+
+    /// <summary>
+    /// What the empty answer about a member this assembly references nothing by on
+    /// <paramref name="type"/> ends with: the lines naming the members its code reaches it through,
+    /// or the line saying that a library that was not read keeps them from being known, unless
+    /// <see cref="ExtensionsNotFitting"/> named that library for <paramref name="extensions"/>.
+    /// Nothing where the assembly does not name the type, since the answer then says so.
+    /// <paramref name="through"/> is the type the question names.
+    /// </summary>
+    private static string RoutesOfMissing(AssemblyHost host, AnalysisKind kind, SymbolResolver.ExternalTypeName type,
+        SymbolResolver.ExternalTypeName through, string member_name, SymbolResolver.MethodHint hint, bool namesType, IReadOnlyList<IMethod> extensions)
+    {
+        if (!namesType)
+            return "";
+        var members = host.Resolver.MembersThrough(type, member_name, hint, out var notChecked);
+        if (extensions.Count > 0 && host.Resolver.BasesNotRead(type, member_name) is not null)
+            notChecked = null;
+        return Lines([.. UsageRoutes.ForExternal(host, members, kind, host.FindExternalType(through.LookupNames), namesInherited: true),
+            .. notChecked is null ? [] : new[] { notChecked }]);
+    }
+
+    private static string Lines(IEnumerable<string> lines) => string.Concat(lines.Select(line => "\n" + line));
+
+    /// <summary>
+    /// What the answer about <paramref name="found"/>, a member of <paramref name="type"/> this
+    /// assembly references, ends with: the lines naming the members its code reaches the member
+    /// through as well, asked of <paramref name="through"/>, the type the question names, or the
+    /// line saying that the library not read keeps them from being known. Nothing for a field,
+    /// which nothing else reaches. A property only attributes set, by its name, has no row to know
+    /// it by, so it is looked up in its library.
+    /// </summary>
+    private static string RoutesOf(AssemblyHost host, AnalysisKind kind, SymbolResolver.ExternalTypeName type,
+        SymbolResolver.ExternalTypeName through, string member_name, SymbolResolver.MethodHint hint,
+        ReferencedMemberGroup found)
+    {
+        if (found.Category == SymbolCategory.Field)
+            return "";
+        IReadOnlyList<IMember> members = found.Parts.Count == 0
+            ? host.Resolver.MembersThrough(type, member_name, hint, out _)
+            : [.. found.Parts
+                .Select(part => part.Called?.MemberDefinition as IMethod)
+                .Select(method => found.Category == SymbolCategory.Method ? method : method?.AccessorOwner)
+                .Where(member => member?.DeclaringTypeDefinition is not null)
+                .Distinct()];
+        var notChecked = NotCheckedRoute(host, type, member_name, found.Parts);
+        return Lines([.. UsageRoutes.ForExternal(host, members, kind, host.FindExternalType(through.LookupNames)),
+            .. notChecked is null ? [] : new[] { notChecked }]);
+    }
+
+    /// <summary>
+    /// The line saying that code may reach a member of <paramref name="type"/> another way, where
+    /// the type's library was not read; null where it was, and where each of
+    /// <paramref name="parts"/>, the methods the answer is about, is static or a constructor, which
+    /// implements and overrides nothing.
+    /// </summary>
+    private static string NotCheckedRoute(AssemblyHost host, SymbolResolver.ExternalTypeName type, string member_name,
+        IReadOnlyList<TypeUsageScanner.ReferencedMember> parts) =>
+        host.FindExternalType(type.LookupNames) is not null
+        || (parts.Count > 0 && parts.All(part => part.Name == ".ctor" || part.Called is { IsStatic: true }))
+            ? null
+            : host.Resolver.RouteNotChecked(type, member_name);
+
+    private static string NoExtensionFits(SymbolResolver.MethodHint hint, IReadOnlyList<IMethod> extensions) =>
+        $"No extension method of the name matches {hint.Describe()} either. " +
+        $"Available: {ReferenceFormatter.FormatMethodList(extensions)}.";
 
     /// <summary>
     /// The methods of <paramref name="name"/> the assembly references on a type of another
@@ -1398,9 +1558,22 @@ public static class AnalyzeTool
     /// The field or property attributes set by name that it stands for: the member itself, or
     /// for a setter its property. Null when no attribute sets it that way.
     /// </param>
+    /// <param name="NotFitting">
+    /// The methods of the name the assembly references where a hint fits none of them, with
+    /// <paramref name="Parts"/> empty; null otherwise.
+    /// </param>
     private sealed record ReferencedMemberGroup(
         SymbolCategory Category, string Display, IReadOnlyList<TypeUsageScanner.ReferencedMember> Parts,
-        AttributeArgumentReader.NamedArgument? SetByName = null);
+        AttributeArgumentReader.NamedArgument? SetByName = null, OverloadsNotFitting NotFitting = null);
+
+    /// <summary>
+    /// The methods of a name the assembly references on a type of another assembly, as an answer
+    /// lists them, where a hint fits none of them, and the error for a hint that fits no method of
+    /// the type either (<see cref="UnusedOverload"/>).
+    /// </summary>
+    /// <param name="NameTypeParameters">Whether the signature of one of them names a type parameter.</param>
+    private sealed record OverloadsNotFitting(string Referenced, bool AreConstructors, bool NameTypeParameters,
+        ArgumentException Error);
 
     /// <summary>
     /// The member of a type from another assembly that <paramref name="name"/> names, by the
@@ -1411,13 +1584,17 @@ public static class AnalyzeTool
     /// or property among <paramref name="setByName"/>, which attributes set by name, is known
     /// from their bytes, whether or not a row references it, and so is such a property's setter.
     /// The type's own name, <paramref name="simpleTypeName"/>, means its constructors when no
-    /// member of that name is referenced. Returns null when the assembly references no member
-    /// of that name.
+    /// member of that name is referenced. <paramref name="extensions"/>, the assembly's extension
+    /// methods of the name for the type, are listed in the error for a hint that fits no method.
+    /// Returns null when the assembly references no member of that name. A hint that fits none of
+    /// the methods it references may name one it does not use, which
+    /// <see cref="ReferencedMemberGroup.NotFitting"/> leaves to the caller, unless the signature of
+    /// one of them cannot be decoded, which may be the method meant.
     /// </summary>
     private static ReferencedMemberGroup ResolveReferencedMember(
         IReadOnlyList<TypeUsageScanner.ReferencedMember> members,
         IReadOnlyList<AttributeArgumentReader.NamedArgument> setByName, string typeDisplay, string simpleTypeName,
-        string name, SymbolResolver.MethodHint hint)
+        string name, SymbolResolver.MethodHint hint, IReadOnlyList<IMethod> extensions)
     {
         // Type parameters in brackets select a generic method by their count, and a name without
         // brackets the methods without type parameters where the name has one, unless a hint
@@ -1427,7 +1604,11 @@ public static class AnalyzeTool
             var generic = members.Where(m => !m.IsField && m.Name == bare && m.TypeParameterCount == count).ToList();
             if (generic.Count == 0)
                 return null;
-            return ResolveReferencedMember(generic, [], typeDisplay, simpleTypeName, bare, hint);
+            // A method whose signature cannot be decoded has no count of type parameters to tell, so
+            // it may be the one a hint means.
+            if (hint.IsGiven)
+                generic.AddRange(members.Where(m => m.Name == bare && m.SignatureUnread));
+            return ResolveReferencedMember(generic, [], typeDisplay, simpleTypeName, bare, hint, extensions);
         }
         // The members of the name a header is told apart from, before any of them is left out.
         var namesakes = members.Where(m => !m.IsField && m.Name == name).ToList();
@@ -1452,11 +1633,15 @@ public static class AnalyzeTool
         if (eventAccessors.Count > 0) kinds.Add(SymbolCategory.Event);
 
         if (kinds.Count == 0 && name == simpleTypeName && members.Any(m => !m.IsField && m.Name == ".ctor"))
-            return ResolveReferencedMember(members, setByName, typeDisplay, simpleTypeName, ".ctor", hint);
+            return ResolveReferencedMember(members, setByName, typeDisplay, simpleTypeName, ".ctor", hint, extensions);
 
         if (hint.IsGiven)
         {
             var others = kinds.Where(k => k != SymbolCategory.Method).ToList();
+            // Without the hint the question would be about the member the type has, not about an
+            // extension method of its name.
+            if (methods.Count == 0 && extensions.Count > 0 && (others.Count > 0 || setterSet is not null))
+                throw NoOverload();
             if (methods.Count == 0 && others.Count > 0)
                 throw new ArgumentException(
                     $"Member '{name}' on {typeDisplay} is referenced here only as " +
@@ -1471,11 +1656,36 @@ public static class AnalyzeTool
             if (methods.Count == 0)
                 return null;
             var satisfying = methods.Where(m => SatisfiesHint(m, hint, exact)).ToList();
+            // A reference numbers the type parameters its declaration names, so a hint that writes
+            // them as declared, T for !0, fits the declaration alone.
+            if (satisfying.Count == 0)
+                satisfying = methods.Where(m => DeclarationFits(m, exact: true)).ToList();
+            if (satisfying.Count == 0)
+                satisfying = methods.Where(m => DeclarationFits(m, exact: false)).ToList();
             if (satisfying.Count == 1)
                 return Method(satisfying[0]);
-            throw new ArgumentException(satisfying.Count == 0
-                ? $"No overload of '{name}' on {typeDisplay} matches {hint.Describe()}. Available: {List(methods)}."
-                : $"'{name}' on {typeDisplay} has {satisfying.Count} matching overloads; {Advice(satisfying)}: {List(satisfying)}.");
+            if (satisfying.Count == 0 && !methods.Any(m => m.SignatureUnread))
+                return new(SymbolCategory.Method, $"{typeDisplay}.{name}", [],
+                    NotFitting: new(List(methods), name == ".ctor",
+                        methods.Any(m => m.ParameterTypes.Append(m.ReturnType).Any(TypeWalker.NamesTypeParameter)),
+                        NoOverload()));
+            throw satisfying.Count == 0
+                ? NoOverload()
+                : new ArgumentException($"'{name}' on {typeDisplay} has {satisfying.Count} matching overloads; {Advice(satisfying)}: {List(satisfying)}.");
+
+            bool DeclarationFits(TypeUsageScanner.ReferencedMember method, bool exact) =>
+                method.Called?.MemberDefinition is IMethod declared && hint.Fits(declared, exact);
+
+            ArgumentException NoOverload()
+            {
+                var available = new List<string>();
+                if (methods.Count > 0)
+                    available.Add(List(methods));
+                if (extensions.Count > 0)
+                    available.Add(ReferenceFormatter.FormatMethodList(extensions));
+                return new($"No overload of '{name}' on {typeDisplay} matches {hint.Describe()}. " +
+                    $"Available: {string.Join(", ", available)}.");
+            }
         }
 
         if (kinds.Count == 0)

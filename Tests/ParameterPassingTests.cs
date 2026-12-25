@@ -110,13 +110,14 @@ public sealed class ParameterPassingTests
     // Two virtual overloads that differ only in the keyword print apart, in the error that asks
     // to choose and in the header of the one a hint selects.
     [Fact]
-    public async Task Decompile_OnOverloadsThatDifferOnlyInTheKeyword_ListsThemApart()
+    public async Task UsedBy_OnOverloadsThatDifferOnlyInTheKeyword_ListsThemApart()
     {
-        string text = await Ask(_shared, "decompile", new()
+        string text = await Ask(_shared, "analyze", new()
         {
             ["assembly"] = _library,
             ["type_name"] = $"{Lib}.DepotBase",
             ["member_name"] = "Weigh",
+            ["kind"] = "used_by",
         }, expectError: true);
 
         Assert.Equal(
@@ -243,6 +244,7 @@ public sealed class ParameterPassingTests
             "2 users of ExternalLib.Passing.IDepot.Peek(ref Crate):\n" +
             "ExternalUser.Passing.Shipper.Ship(IDepot, DepotBase)\n" +
             "ExternalUser.Passing.Shipper.Show(IDepot)\n" +
+            RouteLines.NotChecked("Peek") + "\n" +
             "Not checked: whether ref on a method of ExternalLib.Passing.IDepot is out, in or ref readonly; " +
             "ILens could not load ExternalLib, Version=1.0.0.0",
             await Analyze(_shared, _user, $"{Lib}.IDepot", "Peek", "used_by"));

@@ -47,7 +47,9 @@ public sealed class ExternalCallSiteTests
 
         // The decompiler names the local after the type it reads, which it knows only where it
         // read the library.
-        Assert.Equal(string.Format(expected, "val"), await CallToolText(_shared.Client, arguments));
+        // It also shows there alone whether code reaches a method another way, a constructor aside.
+        string notChecked = memberName == "Widget" ? "" : "\n" + RouteLines.NotChecked(memberName);
+        Assert.Equal(string.Format(expected, "val") + notChecked, await CallToolText(_shared.Client, arguments));
         Assert.Equal(string.Format(expected, "widget"), await CallToolText(_references.Client, arguments));
     }
 
@@ -88,7 +90,7 @@ public sealed class ExternalCallSiteTests
         Assert.Equal(
             "0 calls to ExternalLib.BaseCalls.Hatch.Lift(int)\n" +
             "Not shown: 1 call in 1 member, which the decompiled C# does not show as a call:\n" +
-            "  ExternalUser.BaseCalls.Trapdoor.Later(int)",
+            "  ExternalUser.BaseCalls.Trapdoor.Later(int)\n" + RouteLines.NotChecked("Lift"),
             await CallToolText(_shared.Client, arguments));
     }
 
@@ -119,7 +121,8 @@ public sealed class ExternalCallSiteTests
     {
         Assert.Equal(
             "No calls to ExternalLib.Widget.Nope\n" +
-            "This assembly references no member Nope of ExternalLib.Widget. It references: .ctor, Changed, Count, Label, Paint, Size.",
+            "This assembly references no member Nope of ExternalLib.Widget. It references: .ctor, Changed, Count, Label, Paint, Size.\n" +
+            "Not checked: whether code reaches Nope through a base type or an interface; ILens could not load ExternalLib, Version=1.0.0.0",
             await CallToolText(_shared.Client, Arguments("ExternalLib.Widget", "Nope")));
     }
 
